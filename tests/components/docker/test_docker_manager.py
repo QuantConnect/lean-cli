@@ -264,3 +264,45 @@ def test_is_missing_permission_uses_the_sdk_default_timeout_when_docker_client_t
         assert not docker_manager.is_missing_permission()
 
     from_env_mock.assert_called_once_with()
+
+
+def _run_image_and_capture_signal_handlers(docker_manager: DockerManager, container: mock.Mock) -> dict:
+    handlers = {}
+
+    docker_client = mock.Mock()
+    docker_client.containers.run.return_value = container
+
+    with mock.patch.object(docker_manager, "image_installed", return_value=True), \
+            mock.patch.object(docker_manager, "create_network"), \
+            mock.patch.object(docker_manager, "_get_docker_client", return_value=docker_client), \
+            mock.patch("signal.signal", side_effect=lambda sig, handler: handlers.__setitem__(sig, handler)), \
+            mock.patch("sys.exit"):
+        docker_manager.run_image(DockerImage(name="quantconnect/lean", tag="latest"))
+
+    return handlers
+
+
+def test_run_image_stops_the_container_when_the_cli_is_terminated() -> None:
+    import signal
+    from time import sleep, time
+
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "exited"
+    container.attrs = {"State": {"ExitCode": 0}}
+
+    handlers = _run_image_and_capture_signal_handlers(docker_manager, container)
+
+    stop_signals = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
+    for stop_signal in stop_signals:
+        assert stop_signal in handlers
+
+    # A terminated CLI must stop the container exactly like Ctrl+C does
+    handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+    deadline = time() + 5
+    while not container.kill.called and time() < deadline:
+        sleep(0.01)
+
+    container.kill.assert_called_once()
