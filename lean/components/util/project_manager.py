@@ -442,7 +442,7 @@ class ProjectManager:
         """Converts the given cloud path into a local path which is valid for the current operating system.
 
         :param cloud_path: the path of the project in the cloud
-        :return: the converted cloud_path so that it is valid locally
+        :return: a valid relative local path, or "_" if the cloud path names no components
         """
         # Remove forbidden characters and OS-specific path separator that are not path separators on QuantConnect
         # Windows, \":*?"<>| are forbidden
@@ -478,9 +478,7 @@ class ProjectManager:
             # An empty component would be dropped from the path or make it absolute, outside the workspace
             new_components.append(component or "_")
 
-        cloud_path = "/".join(new_components)
-
-        return cloud_path
+        return "/".join(new_components) or "_"
 
 
     def _generate_python_library_projects_config(self) -> None:

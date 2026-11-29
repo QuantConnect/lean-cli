@@ -728,7 +728,9 @@ def test_get_cloud_projects_libraries_filters_libraries_that_cannot_be_accessed(
                                                       ("../Strategy", "_/Strategy"),
                                                       ("::", "_"),
                                                       ("/Strategy", "Strategy"),
-                                                      ("Folder/Strategy/", "Folder/Strategy")])
+                                                      ("Folder/Strategy/", "Folder/Strategy"),
+                                                      ("", "_"),
+                                                      ("///", "_")])
 def test_get_local_project_path_stays_inside_workspace_when_a_component_sanitizes_to_nothing(cloud_name: str,
                                                                                              expected_name: str) -> None:
     project_manager = _create_project_manager()
