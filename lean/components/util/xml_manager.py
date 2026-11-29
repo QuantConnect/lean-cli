@@ -47,12 +47,10 @@ class XMLManager:
         :param root: the parsed csproj element
         :return: an ItemGroup that is included in every build configuration
         """
-        project = root if str(root.tag).rsplit("}", 1)[-1] == "Project" else root.find(".//Project")
-        if project is None:
-            project = root
+        item_group_tag = etree.QName(etree.QName(root).namespace, "ItemGroup").text
 
-        for item_group in reversed(project.findall("ItemGroup")):
+        for item_group in reversed(root.findall(item_group_tag)):
             if item_group.get("Condition") is None:
                 return item_group
 
-        return etree.SubElement(project, "ItemGroup")
+        return etree.SubElement(root, item_group_tag)

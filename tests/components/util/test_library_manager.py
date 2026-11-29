@@ -260,3 +260,51 @@ def test_add_csharp_project_to_csproj_does_not_use_an_item_group_inside_a_target
     target_group = csproj_tree.find("Target/ItemGroup")
     assert [element.get("Include") for element in project_group.findall("ProjectReference")] == [reference]
     assert target_group.find("ProjectReference") is None
+
+
+def test_add_csharp_project_to_csproj_without_item_group_adds_reference() -> None:
+    create_fake_lean_cli_directory()
+
+    csproj_file = Path.cwd() / "Empty.csproj"
+    csproj_file.write_text('<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup />\n</Project>', encoding="utf-8")
+
+    library_manager = _create_library_manager()
+    library_manager._add_csharp_project_to_csproj(csproj_file, "../Library/Lib/Lib.csproj")
+
+    content = csproj_file.read_text(encoding="utf-8")
+    assert '<ProjectReference Include="../Library/Lib/Lib.csproj"' in content
+    assert content.count("<ItemGroup>") == 1
+
+
+@pytest.mark.parametrize("prefix", ["", "msbuild:"])
+def test_add_csharp_references_to_a_namespaced_item_group(prefix: str) -> None:
+    from lean.commands.library.add import _add_csharp_package_to_csproj
+
+    create_fake_lean_cli_directory()
+    namespace = "http://schemas.microsoft.com/developer/msbuild/2003"
+    xmlns = "xmlns:msbuild" if prefix else "xmlns"
+    csproj_file = Path.cwd() / "App.csproj"
+    csproj_file.write_text(f"""<{prefix}Project {xmlns}="{namespace}">
+  <{prefix}ItemGroup Label="References" />
+  <{prefix}ItemGroup Condition="'$(Configuration)' == 'Debug'" />
+</{prefix}Project>
+""", encoding="utf-8")
+
+    reference = "../Library/Lib/Lib.csproj"
+    library_manager = _create_library_manager()
+    library_manager._add_csharp_project_to_csproj(csproj_file, reference)
+    library_manager._add_csharp_project_to_csproj(csproj_file, reference)
+    _add_csharp_package_to_csproj(csproj_file, "Example.Package", "1.2.3")
+    _add_csharp_package_to_csproj(csproj_file, "Example.Package", "2.0.0")
+
+    project = container.xml_manager.parse(csproj_file.read_text(encoding="utf-8"))
+    group, conditional_group = project
+    assert group.tag == f"{{{namespace}}}ItemGroup"
+    assert group.get("Label") == "References"
+    assert len(conditional_group) == 0
+    project_reference, package_reference = group
+    assert project_reference.tag == f"{{{namespace}}}ProjectReference"
+    assert project_reference.get("Include") == reference
+    assert package_reference.tag == f"{{{namespace}}}PackageReference"
+    assert package_reference.get("Include") == "Example.Package"
+    assert package_reference.get("Version") == "2.0.0"
