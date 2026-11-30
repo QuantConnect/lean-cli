@@ -13,7 +13,6 @@
 
 from datetime import datetime
 from pathlib import Path
-from shutil import copytree
 from typing import List, Optional
 from unittest import mock
 import pytest
@@ -844,7 +843,9 @@ def test_push_projects_decrypts_encrypted_cloud_library_pushed_on_its_own() -> N
 def test_push_projects_sends_key_again_after_another_copy_of_the_project_removed_it() -> None:
     api_client, project_path, _, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
     copy_path = Path.cwd() / "Python Project Copy"
-    copytree(project_path, copy_path)
+    copy_path.mkdir()
+    for file in project_path.iterdir():
+        (copy_path / file.name).write_bytes(file.read_bytes())
     _encrypt_project_locally(copy_path, encryption_key_path)
 
     push_manager = _create_push_manager(api_client, container.project_manager)
