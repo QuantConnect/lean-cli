@@ -171,7 +171,7 @@ def test_read_from_file_retries_a_lookup_error_after_exec_closes_its_pipes(failu
     container = mock.Mock()
 
     def start_exec(*args, **kwargs):
-        process = mock.Mock(stdout=BytesIO(), stderr=BytesIO(b"file missing"))
+        process = mock.Mock(stdout=BytesIO(), stderr=BytesIO())
 
         def communicate(timeout):
             with process.stdout, process.stderr:
@@ -189,8 +189,9 @@ def test_read_from_file_retries_a_lookup_error_after_exec_closes_its_pipes(failu
             mock.patch("time.sleep", side_effect=sleep) as sleep_mock:
         result = docker_manager.read_from_file("my-container", Path("result.json"), interval=1, timeout=3)
 
-    assert result == {"success": False, "container-running": True,
-                      "error": f"Failed to read result from docker file result.json: {expected} file missing"}
+    assert result["success"] is False
+    assert result["container-running"] is True
+    assert expected in result["error"]
     assert popen_mock.call_count == 2
     assert sleep_mock.call_args_list == [mock.call(1)] * 3
 

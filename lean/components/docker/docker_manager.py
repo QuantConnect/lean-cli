@@ -557,10 +557,10 @@ class DockerManager:
                     break
                 sleep(interval)
             except CalledProcessError as exception:
-                error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {error_stream.read().decode('utf-8', errors='replace')}"
+                error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {error_stream.read().decode('utf-8')}"
                 sleep(interval)
             except Exception as e:
-                error_message = f"Failed to read result from docker file {docker_file.name}: {e} {error_stream.read().decode('utf-8', errors='replace')}"
+                error_message = f"Failed to read result from docker file {docker_file.name}: {e} {error_stream.read().decode('utf-8')}"
                 sleep(interval)
 
         if success:
