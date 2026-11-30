@@ -24,6 +24,7 @@ from lean.models.errors import RequestFailedError
 from tests.test_helpers import create_fake_lean_cli_directory, create_api_project, create_lean_environments
 from tests.test_helpers import create_fake_lean_cli_project
 from lean.components import forbidden_characters
+from lean.components.util.encryption_helper import get_encrypted_file_content_for_local_project, get_project_key_hash
 
 def _create_organization_manager() -> mock.Mock:
     organization_manager = mock.Mock()
@@ -711,6 +712,80 @@ def test_push_projects_returns_false_when_a_project_with_cloud_id_cannot_be_push
     push_manager = _create_push_manager(api_client, container.project_manager)
 
     assert not push_manager.push_projects([project_path])
+
+
+def _create_project_with_library_in_encrypted_cloud_project() -> (mock.Mock, Path, Path, Path):
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+    library_path = Path.cwd() / "Library/Python Library"
+    container.library_manager.add_lean_library_reference_to_project(project_path, library_path)
+
+    encryption_key_path = Path.cwd() / "encryption.txt"
+    encryption_key_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+    key_hash = get_project_key_hash(encryption_key_path)
+
+    library_id = 31
+    project_id = 32
+    container.project_config_manager.get_project_config(library_path).set("cloud-id", library_id)
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", project_id)
+    cloud_projects = [create_api_project(library_id, "Library/Python Library", encrypted=True,
+                                         encryptionKey={"name": "test", "id": key_hash}),
+                      create_api_project(project_id, project_path.name)]
+
+    api_client = mock.Mock()
+    api_client.projects.get = mock.MagicMock(side_effect=lambda proj_id, *args: next(p for p in cloud_projects
+                                                                                     if p.projectId == proj_id))
+    api_client.encryption_keys.list = mock.MagicMock(return_value={"keys": [{"name": "test", "hash": key_hash}]})
+
+    return api_client, project_path, library_path, encryption_key_path
+
+
+def test_push_project_does_not_push_library_that_would_lose_its_cloud_encryption() -> None:
+    api_client, project_path, library_path, _ = _create_project_with_library_in_encrypted_cloud_project()
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    push_manager.push_project(project_path)
+
+    update_calls = api_client.projects.update.call_args_list
+    assert [args[0] for args, _ in update_calls] == [32]
+    assert update_calls[0].kwargs["libraries"] == [31]
+    push_manager._logger.warn.assert_called_once()
+    warning = push_manager._logger.warn.call_args[0][0]
+    assert warning.startswith(f"Cannot push '{library_path.relative_to(Path.cwd())}'")
+    assert "would remove the cloud project's encryption" in warning
+
+
+def test_push_project_pushes_library_encrypted_locally_with_its_cloud_key() -> None:
+    api_client, project_path, library_path, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
+
+    source_files = container.project_manager.get_source_files(library_path)
+    encrypted_contents = get_encrypted_file_content_for_local_project(library_path, source_files, encryption_key_path,
+                                                                      container.project_config_manager, "abc")
+    for source_file, encrypted_content in zip(source_files, encrypted_contents):
+        source_file.write_text(encrypted_content, encoding="utf-8")
+    library_config = container.project_config_manager.get_project_config(library_path)
+    library_config.set("encrypted", True)
+    library_config.set("encryption-key-path", str(encryption_key_path))
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    push_manager.push_project(project_path)
+
+    update_calls = api_client.projects.update.call_args_list
+    assert [args[0] for args, _ in update_calls] == [31, 32]
+    assert "encryption_key" not in update_calls[0].kwargs
+    assert {file["content"] for file in update_calls[0].kwargs["files"]} == set(encrypted_contents)
+    push_manager._logger.warn.assert_not_called()
+
+
+def test_push_projects_decrypts_encrypted_cloud_library_pushed_on_its_own() -> None:
+    api_client, _, library_path, _ = _create_project_with_library_in_encrypted_cloud_project()
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+
+    assert push_manager.push_projects([library_path])
+    api_client.projects.update.assert_called_once()
+    assert api_client.projects.update.call_args.kwargs["encryption_key"] == ""
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")

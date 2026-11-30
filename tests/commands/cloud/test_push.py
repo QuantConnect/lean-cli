@@ -378,7 +378,7 @@ def test_cloud_push_pushes_files_one_by_one_when_a_too_large_project_keeps_its_e
                                               for name, content in expected_encrypted_files.items()])
     assert api_client.files.create.call_count == len(expected_encrypted_files)
     assert api_client.projects.update.call_count == 2
-    assert api_client.projects.update.call_args.kwargs["encryption_key"] == key_hash
+    assert "encryption_key" not in api_client.projects.update.call_args.kwargs
     assert "files" not in api_client.projects.update.call_args.kwargs
 
 def test_cloud_push_aborts_sending_encrypted_files_when_local_file_encrypted_with_key_x_and_given_key_y() -> None:
@@ -684,7 +684,7 @@ def test_cloud_push_keeps_cloud_project_encrypted_when_project_pulled_encrypted_
 
     assert result.exit_code == 0
     args, kwargs = api_client.projects.update.call_args
-    assert kwargs["encryption_key"] == get_project_key_hash(encryption_file_path)
+    assert "encryption_key" not in kwargs
     expected_encrypted_files = _get_expected_encrypted_files_content()
     assert {file["name"]: file["content"].strip() for file in kwargs["files"]} == \
            {name: content.strip() for name, content in expected_encrypted_files.items()}
