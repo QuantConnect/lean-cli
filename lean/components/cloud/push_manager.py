@@ -53,6 +53,8 @@ class PushManager:
         self._cloud_projects = []
         # Where each pushed project is after its push, which renames directories whose name is not valid locally or in the cloud
         self.pushed_project_paths: Dict[Path, Path] = {}
+        # Cloud ids of the libraries left encrypted in the cloud because their local files are not
+        self._libraries_kept_encrypted = set()
 
     def push_project(self, project: Path, encryption_action: Optional[ActionType]=None, encryption_key: Optional[Path]=None, force: Optional[bool]=False) -> None:
         """Pushes the given project from the local drive to the cloud.
@@ -217,6 +219,7 @@ class PushManager:
         # a library pushed for the project that uses it gets no encryption key from the command, so its plain local
         # files would replace the encrypted cloud files and turn the cloud library's encryption off
         if keep_cloud_encryption and cloud_project.encrypted and encryption_action != ActionType.ENCRYPT:
+            self._libraries_kept_encrypted.add(cloud_project.projectId)
             raise RuntimeError("its cloud project is encrypted and its local files are not, so pushing it would remove "
                                "the cloud project's encryption. Push it on its own with --encrypt --key to keep the "
                                "cloud project encrypted, or --decrypt --key to decrypt it")
@@ -319,6 +322,14 @@ class PushManager:
         cloud_encryption_key = cloud_project.encryptionKey.id if cloud_project.encryptionKey else ''
         if cloud_encryption_key != '' and update_args["encryption_key"] == cloud_encryption_key:
             del update_args["encryption_key"]
+
+        # the cloud writes the files and removes the key before it refuses an encrypted library in a project left
+        # unencrypted, so that push would leave the project half-written
+        if (update_args.get("encryption_key", cloud_encryption_key) == ''
+                and self._libraries_kept_encrypted.intersection(update_args["libraries"])):
+            raise RuntimeError("it uses a library whose cloud project stayed encrypted, and an unencrypted project can't "
+                               "use an encrypted library. Push it with --encrypt --key to keep it encrypted, or push the "
+                               "library on its own with --decrypt --key first")
 
         if not force:
             update_args["code_source_id"] = "cli"
