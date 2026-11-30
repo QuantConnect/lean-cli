@@ -82,11 +82,18 @@ class PushManager:
         organization_id = self._organization_manager.try_get_working_organization_id()
 
         # a library pushed for the project that uses it gets no encryption key from the command, so its plain local files
-        # would replace its encrypted cloud files and remove its cloud encryption. Nothing is pushed then, because the
-        # projects that use the library can't always be pushed without it
+        # would replace its encrypted cloud files and remove its cloud encryption. A library encrypted with the key the
+        # command encrypts with is pushed with that key, and for any other nothing is pushed, because the projects that
+        # use the library can't always be pushed without it
+        command_key_hash = None
+        if encryption_action == ActionType.ENCRYPT and encryption_key is not None:
+            from lean.components.util.encryption_helper import get_project_key_hash
+            command_key_hash = get_project_key_hash(encryption_key)
+        libraries_cloud_keys = {library: self._get_cloud_only_encryption_key(library, organization_id)
+                                for library in associated_libraries_to_push}
         libraries_encrypted_only_in_cloud = "', '".join(library.relative_to(Path.cwd()).as_posix()
-                                                         for library in associated_libraries_to_push
-                                                         if self._is_encrypted_only_in_cloud(library, organization_id))
+                                                         for library, key in libraries_cloud_keys.items()
+                                                         if key is not None and key != command_key_hash)
         if libraries_encrypted_only_in_cloud != "":
             raise RuntimeError(f"Libraries encrypted in the cloud but not locally would lose their cloud encryption if "
                                f"pushed with the project: '{libraries_encrypted_only_in_cloud}'. Encrypt each of them "
@@ -95,9 +102,10 @@ class PushManager:
 
         for index, path in enumerate(all_projects_to_push, start=1):
 
-            # Check if it's an associated library to push, we don't encrypt those.
-            encryption_action_value = encryption_action if path not in associated_libraries_to_push else None
-            encryption_key_value = encryption_key if path not in associated_libraries_to_push else None
+            # Check if it's an associated library to push, we don't encrypt those unless they are encrypted in the cloud with the command's key.
+            with_command_key = path not in associated_libraries_to_push or libraries_cloud_keys[path] is not None
+            encryption_action_value = encryption_action if with_command_key else None
+            encryption_key_value = encryption_key if with_command_key else None
             relative_path = path.relative_to(Path.cwd())
             try:
                 self._logger.info(f"[{index}/{len(all_projects_to_push)}] Pushing '{relative_path}'")
@@ -113,16 +121,21 @@ class PushManager:
 
         return all_pushed
 
-    def _is_encrypted_only_in_cloud(self, project: Path, organization_id: str) -> bool:
+    def _get_cloud_only_encryption_key(self, project: Path, organization_id: str) -> Optional[str]:
+        """Returns the hash of the cloud key of a project encrypted in the cloud but not locally, '' when the cloud
+        doesn't say which key, and None when the project isn't encrypted only in the cloud."""
         project_config = self._project_config_manager.get_project_config(project)
         cloud_id = project_config.get("cloud-id")
         if cloud_id is None or project_config.get("encrypted", False):
-            return False
+            return None
         try:
-            return self._get_cloud_project(cloud_id, organization_id).encrypted
+            cloud_project = self._get_cloud_project(cloud_id, organization_id)
         except RequestFailedError:
             # the push of the project reports the cloud project it can't read
-            return False
+            return None
+        if not cloud_project.encrypted:
+            return None
+        return cloud_project.encryptionKey.id if cloud_project.encryptionKey else ''
 
     def _get_local_libraries_cloud_ids(self, project_dir: Path) -> List[int]:
         project_config = self._project_config_manager.get_project_config(project_dir)

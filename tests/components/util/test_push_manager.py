@@ -767,16 +767,20 @@ def _encrypt_project_locally(project_path: Path, encryption_key_path: Path) -> L
     return encrypted_contents
 
 
-@pytest.mark.parametrize("encrypt", [False, True])
-def test_push_project_pushes_nothing_when_a_library_would_lose_its_cloud_encryption(encrypt: bool) -> None:
+@pytest.mark.parametrize("encryption_action,other_key", [(None, False),
+                                                          (ActionType.ENCRYPT, True),
+                                                          (ActionType.DECRYPT, False)])
+def test_push_project_pushes_nothing_when_a_library_would_lose_its_cloud_encryption(encryption_action: Optional[ActionType],
+                                                                                     other_key: bool) -> None:
     api_client, project_path, library_path, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
+    if other_key:
+        encryption_key_path = Path.cwd() / "other-encryption.txt"
+        encryption_key_path.write_text("aNotherKeyEmJ4KfR8vPzW2xYq7TbN3sLcUd6HgA9VrXk5mQwE1yZoBiCtFnDp")
 
     push_manager = _create_push_manager(api_client, container.project_manager)
     with pytest.raises(RuntimeError, match="would lose their cloud encryption") as error:
-        if encrypt:
-            push_manager.push_project(project_path, ActionType.ENCRYPT, encryption_key_path)
-        else:
-            push_manager.push_project(project_path)
+        push_manager.push_project(project_path, encryption_action,
+                                  encryption_key_path if encryption_action is not None else None)
 
     assert "'Library/Python Library'" in str(error.value)
     api_client.projects.update.assert_not_called()
@@ -827,6 +831,24 @@ def test_push_project_pushes_library_encrypted_locally_with_its_cloud_key() -> N
     assert {file["content"] for file in update_calls[0].kwargs["files"]} == set(encrypted_contents)
     assert "encryption_key" not in update_calls[1].kwargs
     assert update_calls[1].kwargs["libraries"] == [31]
+    push_manager._logger.warn.assert_not_called()
+
+
+def test_push_project_pushes_library_encrypted_in_the_cloud_with_the_key_the_project_is_encrypted_with() -> None:
+    api_client, project_path, library_path, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
+    source_files = container.project_manager.get_source_files(library_path)
+    encrypted_contents = get_encrypted_file_content_for_local_project(library_path, source_files, encryption_key_path,
+                                                                      container.project_config_manager, "abc")
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    push_manager.push_project(project_path, ActionType.ENCRYPT, encryption_key_path)
+
+    update_calls = api_client.projects.update.call_args_list
+    assert [args[0] for args, _ in update_calls] == [31, 32]
+    assert "encryption_key" not in update_calls[0].kwargs
+    assert {file["content"] for file in update_calls[0].kwargs["files"]} == set(encrypted_contents)
+    assert "encryption_key" not in update_calls[1].kwargs
+    assert not container.project_config_manager.get_project_config(library_path).get("encrypted", False)
     push_manager._logger.warn.assert_not_called()
 
 
