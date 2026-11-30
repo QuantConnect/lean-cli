@@ -87,6 +87,41 @@ def test_cloud_push_pushes_single_project_when_project_option_given() -> None:
     push_manager.push_project.assert_called_once_with(Path.cwd() / "Python Project", None, None, False)
 
 
+@pytest.mark.parametrize("project_names, options", [
+    (["Python Project"], ["--project", "Python Project"]),
+    (["Library/Python Library", "Python Project"], ["--project", "Python Project"]),
+    (["Python Project", "CSharp Project", "Library/Python Library", "Library/CSharp Library"], []),
+], ids=["single-project", "referenced-library", "all-projects"])
+def test_cloud_push_exits_nonzero_on_write_permission_failure(project_names, options) -> None:
+    create_fake_lean_cli_directory()
+    api_client = mock.Mock()
+    init_container(api_client_to_use=api_client)
+
+    cloud_projects = {}
+    for project_id, name in enumerate(project_names, start=1):
+        container.project_config_manager.get_project_config(Path.cwd() / name).set("cloud-id", project_id)
+        cloud_projects[project_id] = create_api_project(project_id, name)
+    if options and len(project_names) > 1:
+        container.library_manager.add_lean_library_reference_to_project(Path.cwd() / "Python Project",
+                                                                        Path.cwd() / "Library/Python Library")
+
+    api_client.projects.get.side_effect = lambda project_id, organization_id: cloud_projects[project_id]
+    locked = RequestFailedError(mock.Mock(status_code=403), "Another collaborator controls the write permission")
+    api_client.projects.update.side_effect = [locked] + [None] * (len(project_names) - 1)
+
+    result = CliRunner().invoke(lean, ["cloud", "push", *options])
+
+    updated = [call.kwargs["name"] for call in api_client.projects.update.call_args_list]
+    assert sorted(updated) == sorted(project_names)
+    if options:
+        assert updated == project_names  # Referenced libraries are attempted before the project.
+    output = " ".join(result.output.split())
+    assert f"Cannot push '{Path(updated[0])}': {locked}" in output
+    assert "Please pull any required changes and push with --force" in output
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+
+
 def test_cloud_push_aborts_when_given_directory_is_not_lean_project() -> None:
     create_fake_lean_cli_directory()
 
@@ -338,7 +373,7 @@ def test_cloud_push_writes_no_files_when_a_too_large_push_turns_on_encryption() 
 
     result = CliRunner().invoke(lean, ["cloud", "push", "--project", project_path, "--encrypt", "--key", encryption_file_path])
 
-    assert result.exit_code == 0
+    assert result.exit_code != 0
     # The cloud may still refuse the key, so the files must not be pushed one by one before it is accepted
     api_client.projects.update.assert_called_once()
     api_client.files.create.assert_not_called()
@@ -411,7 +446,7 @@ def test_cloud_push_aborts_sending_encrypted_files_when_local_file_encrypted_wit
 
     result = CliRunner().invoke(lean, ["cloud", "push", "--project", project_path, "--encrypt", "--key", encryption_file_path_y])
 
-    assert result.exit_code == 0
+    assert result.exit_code != 0
     api_client.projects.update.assert_not_called()
 
 def test_cloud_push_aborts_when_local_files_encrypted_with_key_x_and_new_cloud_project_given_key_y() -> None:
@@ -443,7 +478,7 @@ def test_cloud_push_aborts_when_local_files_encrypted_with_key_x_and_new_cloud_p
 
     result = CliRunner().invoke(lean, ["cloud", "push", "--project", project_path, "--encrypt", "--key", encryption_file_path_y])
 
-    assert result.exit_code == 0
+    assert result.exit_code != 0
     assert "is not encrypted with the encryption key" in " ".join(result.output.split())
     api_client.projects.update.assert_not_called()
 
@@ -631,7 +666,7 @@ def test_cloud_push_aborts_when_local_files_in_encrypted_state_with_key_x_and_cl
 
     result = CliRunner().invoke(lean, ["cloud", "push", "--project", project_path])
 
-    assert result.exit_code == 0
+    assert result.exit_code != 0
     api_client.projects.update.assert_not_called()
 
 
@@ -671,7 +706,7 @@ def test_cloud_push_aborts_without_updating_cloud_project_when_project_pulled_en
 
     result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Python Project"])
 
-    assert result.exit_code == 0
+    assert result.exit_code != 0
     assert "its files are encrypted" in result.output
     api_client.projects.update.assert_not_called()
     api_client.projects.create.assert_not_called()

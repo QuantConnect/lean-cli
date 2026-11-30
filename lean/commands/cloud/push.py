@@ -66,9 +66,12 @@ def push(project: Optional[Path], encrypt: Optional[bool], decrypt: Optional[boo
             from lean.components.util.encryption_helper import validate_encryption_key_registered_with_cloud
             validate_encryption_key_registered_with_cloud(key, container.organization_manager, container.api_client)
 
-        push_manager.push_project(project, encryption_action, key, force)
+        all_pushed = push_manager.push_project(project, encryption_action, key, force)
     else:
         if key is not None:
             raise RuntimeError(f"Encryption key can only be specified when pushing a single project.")
         projects_to_push = [p.parent for p in Path.cwd().rglob(PROJECT_CONFIG_FILE_NAME)]
-        push_manager.push_projects(projects_to_push, [], encryption_action, key, force)
+        all_pushed = push_manager.push_projects(projects_to_push, [], encryption_action, key, force)
+
+    if not all_pushed:
+        raise RuntimeError("One or more projects could not be pushed")
