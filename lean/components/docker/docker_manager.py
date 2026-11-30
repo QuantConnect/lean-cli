@@ -522,6 +522,7 @@ class DockerManager:
             interval: The interval to sleep before checking again.
             timeout: The timeout to wait for the file.
         """
+        from io import BytesIO
         from json import loads
         from shlex import quote
         from subprocess import Popen, PIPE, CalledProcessError, TimeoutExpired
@@ -540,6 +541,7 @@ class DockerManager:
                     container_running = False
                     break
                 p = Popen(command, stdin=PIPE, stdout=PIPE, stderr=PIPE)
+                error_stream = p.stderr
                 try:
                     stdout, stderr = p.communicate(timeout=max(0, deadline - monotonic()))
                 except TimeoutExpired:
@@ -547,21 +549,18 @@ class DockerManager:
                     p.communicate()
                     error_message = None
                     break
-                try:
-                    output = stdout.decode('utf-8')
-                except UnicodeDecodeError as e:
-                    diagnostic = stderr.decode('utf-8', errors='replace')
-                    error_message = f"Failed to read result from docker file {docker_file.name}: {e} {diagnostic}"
-                else:
-                    if output:
-                        success = True
-                        break
+                # communicate() closes stderr. Keep the bytes readable if this or a later poll fails.
+                error_stream = BytesIO(stderr)
+                output = stdout.decode('utf-8')
+                if output:
+                    success = True
+                    break
                 sleep(interval)
             except CalledProcessError as exception:
-                error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {p.stderr.read().decode('utf-8')}"
+                error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {error_stream.read().decode('utf-8', errors='replace')}"
                 sleep(interval)
             except Exception as e:
-                error_message = f"Failed to read result from docker file {docker_file.name}: {e} {p.stderr.read().decode('utf-8')}"
+                error_message = f"Failed to read result from docker file {docker_file.name}: {e} {error_stream.read().decode('utf-8', errors='replace')}"
                 sleep(interval)
 
         if success:

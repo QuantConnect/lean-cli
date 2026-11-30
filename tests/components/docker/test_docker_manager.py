@@ -162,6 +162,39 @@ def test_read_from_file_retries_when_the_result_is_empty_or_unreadable(stdout, d
     assert sleep_mock.call_args_list == [mock.call(1), mock.call(1)]
 
 
+@pytest.mark.parametrize("failure, expected", [
+    (RuntimeError("transient docker API error"), "transient docker API error"),
+    (subprocess.CalledProcessError(1, "docker", output=b"lookup failed"), "lookup failed")
+])
+def test_read_from_file_retries_a_lookup_error_after_exec_closes_its_pipes(failure, expected) -> None:
+    docker_manager = _create_docker_manager()
+    container = mock.Mock()
+
+    def start_exec(*args, **kwargs):
+        process = mock.Mock(stdout=BytesIO(), stderr=BytesIO(b"file missing"))
+
+        def communicate(timeout):
+            with process.stdout, process.stderr:
+                return process.stdout.read(), process.stderr.read()
+
+        process.communicate.side_effect = communicate
+        return process
+
+    def sleep(seconds):
+        clock.return_value += seconds
+
+    with mock.patch.object(docker_manager, "get_container_by_name", side_effect=[container, failure, container]), \
+            mock.patch("subprocess.Popen", side_effect=start_exec) as popen_mock, \
+            mock.patch("time.monotonic", return_value=100) as clock, \
+            mock.patch("time.sleep", side_effect=sleep) as sleep_mock:
+        result = docker_manager.read_from_file("my-container", Path("result.json"), interval=1, timeout=3)
+
+    assert result == {"success": False, "container-running": True,
+                      "error": f"Failed to read result from docker file result.json: {expected} file missing"}
+    assert popen_mock.call_count == 2
+    assert sleep_mock.call_args_list == [mock.call(1)] * 3
+
+
 def test_read_from_file_returns_without_sleeping_when_the_result_is_available() -> None:
     docker_manager = _create_docker_manager()
 
