@@ -13,6 +13,7 @@
 
 import json
 import subprocess
+from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
@@ -130,21 +131,35 @@ def test_read_from_file_does_not_let_the_container_shell_interpret_the_file_name
     assert run_bash_recording_calls(fs, [command[5]], ["cat"]) == [["cat", file_name]]
 
 
-def test_read_from_file_sleeps_for_the_interval_while_the_result_file_does_not_exist_yet() -> None:
+@pytest.mark.parametrize("stdout, diagnostic", [
+    (b"", "within 2 seconds"),
+    (b"\xff", "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte bad result")
+])
+def test_read_from_file_retries_when_the_result_is_empty_or_unreadable(stdout, diagnostic) -> None:
     docker_manager = _create_docker_manager()
 
     container = mock.Mock()
     container.status = "running"
 
+    def sleep(seconds):
+        clock.return_value += seconds
+
     with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
             mock.patch("subprocess.Popen") as popen_mock, \
-            mock.patch("time.sleep") as sleep_mock:
-        popen_mock.return_value.communicate.return_value = (b"", b"")
-        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
+            mock.patch("time.monotonic", return_value=100) as clock, \
+            mock.patch("time.sleep", side_effect=sleep) as sleep_mock:
+        process = popen_mock.return_value
+        process.stderr = BytesIO()
+        process.stderr.close()  # communicate() returns the captured bytes and closes the pipe.
+        process.communicate.return_value = (stdout, b"bad result")
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=2)
 
     assert result["success"] is False
-    assert sleep_mock.call_count > 0
-    sleep_mock.assert_called_with(1)
+    assert result["container-running"] is True
+    assert "Failed to read result from docker file command-result.json" in result["error"]
+    assert diagnostic in result["error"]
+    assert popen_mock.call_count == 2
+    assert sleep_mock.call_args_list == [mock.call(1), mock.call(1)]
 
 
 def test_read_from_file_returns_without_sleeping_when_the_result_is_available() -> None:
@@ -163,9 +178,13 @@ def test_read_from_file_returns_without_sleeping_when_the_result_is_available() 
     sleep_mock.assert_not_called()
 
 
-@pytest.mark.parametrize("startup_time, remaining", [(1.5, 3.5), (6, 0)])
+@pytest.mark.parametrize("startup_time, remaining", [(0.5, 3.5), (6, 0)])
 def test_read_from_file_times_out_waiting_for_docker_exec(startup_time, remaining) -> None:
     docker_manager = _create_docker_manager()
+    unreadable = mock.Mock()
+    unreadable.stdout.read.return_value = b"\xff"
+    unreadable.stderr.read.return_value = b"bad result"
+    unreadable.communicate.return_value = (b"\xff", b"bad result")
     process = mock.Mock()
     late_result = b'{"Success": true}'
     # The result would be available at EOF, but not within the remaining budget.
@@ -173,13 +192,18 @@ def test_read_from_file_times_out_waiting_for_docker_exec(startup_time, remainin
     process.communicate.side_effect = [subprocess.TimeoutExpired("docker exec", remaining), (late_result, b"")]
 
     def start_exec(*args, **kwargs):
+        if popen_mock.call_count == 1:
+            return unreadable
         clock.return_value += startup_time
         return process
+
+    def sleep(seconds):
+        clock.return_value += seconds
 
     with mock.patch.object(docker_manager, "get_container_by_name", return_value=mock.Mock()), \
             mock.patch("time.monotonic", return_value=100) as clock, \
             mock.patch("subprocess.Popen", side_effect=start_exec) as popen_mock, \
-            mock.patch("time.sleep") as sleep_mock:
+            mock.patch("time.sleep", side_effect=sleep) as sleep_mock:
         result = docker_manager.read_from_file("my-container", Path("result.json"), timeout=5)
 
     assert result == {
@@ -189,8 +213,9 @@ def test_read_from_file_times_out_waiting_for_docker_exec(startup_time, remainin
                  "an action taking longer than expected. Run 'docker logs my-container' for more information."
     }
     assert process.method_calls == [mock.call.communicate(timeout=remaining), mock.call.kill(), mock.call.communicate()]
-    popen_mock.assert_called_once()
-    sleep_mock.assert_not_called()
+    assert unreadable.method_calls == [mock.call.communicate(timeout=5)]
+    assert popen_mock.call_count == 2
+    sleep_mock.assert_called_once_with(1)
 
 
 def test_get_image_label_returns_the_label_of_the_image() -> None:

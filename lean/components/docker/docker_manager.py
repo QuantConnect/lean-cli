@@ -541,16 +541,21 @@ class DockerManager:
                     break
                 p = Popen(command, stdin=PIPE, stdout=PIPE, stderr=PIPE)
                 try:
-                    stdout, _ = p.communicate(timeout=max(0, deadline - monotonic()))
+                    stdout, stderr = p.communicate(timeout=max(0, deadline - monotonic()))
                 except TimeoutExpired:
                     p.kill()
                     p.communicate()
                     error_message = None
                     break
-                output = stdout.decode('utf-8')
-                if output is not None and output != "":
-                    success = True
-                    break
+                try:
+                    output = stdout.decode('utf-8')
+                except UnicodeDecodeError as e:
+                    diagnostic = stderr.decode('utf-8', errors='replace')
+                    error_message = f"Failed to read result from docker file {docker_file.name}: {e} {diagnostic}"
+                else:
+                    if output:
+                        success = True
+                        break
                 sleep(interval)
             except CalledProcessError as exception:
                 error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {p.stderr.read().decode('utf-8')}"
