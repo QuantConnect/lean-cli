@@ -852,6 +852,28 @@ def test_push_project_pushes_library_encrypted_in_the_cloud_with_the_key_the_pro
     push_manager._logger.warn.assert_not_called()
 
 
+@pytest.mark.parametrize("library_encrypted_locally", [False, True])
+def test_push_project_creates_nothing_when_an_unencrypted_library_uses_a_library_pushed_encrypted(
+        library_encrypted_locally: bool) -> None:
+    api_client, project_path, library_path, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
+    if library_encrypted_locally:
+        _encrypt_project_locally(library_path, encryption_key_path)
+    new_library_path = Path.cwd() / "Library/New Library"
+    container.project_manager.create_new_project(new_library_path, QCLanguage.Python)
+    container.library_manager.remove_lean_library_reference_from_project(project_path, library_path)
+    container.library_manager.add_lean_library_reference_to_project(project_path, new_library_path)
+    container.library_manager.add_lean_library_reference_to_project(new_library_path, library_path)
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    with pytest.raises(RuntimeError, match="pushed without encryption") as error:
+        push_manager.push_project(project_path, ActionType.ENCRYPT, encryption_key_path)
+
+    assert "'Library/New Library'" in str(error.value)
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_not_called()
+    assert container.project_config_manager.get_project_config(new_library_path).get("cloud-id") is None
+
+
 def test_push_projects_decrypts_encrypted_cloud_library_pushed_on_its_own() -> None:
     api_client, _, library_path, _ = _create_project_with_library_in_encrypted_cloud_project()
 

@@ -100,6 +100,22 @@ class PushManager:
                                f"locally with 'lean encrypt <library> --key' to keep it encrypted, or push it on its own "
                                f"with --decrypt --key to decrypt it")
 
+        # the cloud refuses to link an encrypted library to a project or library pushed without encryption, but only after
+        # it wrote their files, so nothing is pushed when one of them uses a library that this push sends encrypted
+        def is_pushed_encrypted(path: Path) -> bool:
+            if encryption_action is not None and encryption_key is not None and libraries_cloud_keys.get(path, '') is not None:
+                return encryption_action == ActionType.ENCRYPT
+            return self._project_config_manager.get_project_config(path).get("encrypted", False)
+        encrypted = {path for path in all_projects_to_push if associated_libraries_to_push and is_pushed_encrypted(path)}
+        unencrypted_users = "', '".join(
+            path.relative_to(Path.cwd()).as_posix() for path in all_projects_to_push
+            if path not in encrypted and any(LeanLibraryReference(**library).path.expanduser().resolve() in encrypted
+                                             for library in self._project_config_manager.get_project_config(path).get("libraries", [])))
+        if unencrypted_users != "":
+            raise RuntimeError(f"The cloud doesn't let projects and libraries pushed without encryption use the encrypted libraries "
+                               f"pushed with them: '{unencrypted_users}'. Encrypt each of them locally with 'lean encrypt "
+                               f"<project> --key' to push it encrypted too, or decrypt the encrypted libraries they use")
+
         for index, path in enumerate(all_projects_to_push, start=1):
 
             # Check if it's an associated library to push, we don't encrypt those unless they are encrypted in the cloud with the command's key.
