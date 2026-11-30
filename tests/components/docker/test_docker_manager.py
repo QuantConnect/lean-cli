@@ -119,7 +119,7 @@ def test_read_from_file_does_not_let_the_container_shell_interpret_the_file_name
 
     with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
             mock.patch("subprocess.Popen") as popen_mock:
-        popen_mock.return_value.stdout.read.return_value = b'{"Success": true}'
+        popen_mock.return_value.communicate.return_value = (b'{"Success": true}', b"")
         result = docker_manager.read_from_file("my-container", Path(file_name))
 
     assert result["success"] is True
@@ -139,7 +139,7 @@ def test_read_from_file_sleeps_for_the_interval_while_the_result_file_does_not_e
     with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
             mock.patch("subprocess.Popen") as popen_mock, \
             mock.patch("time.sleep") as sleep_mock:
-        popen_mock.return_value.stdout.read.return_value = b""
+        popen_mock.return_value.communicate.return_value = (b"", b"")
         result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
 
     assert result["success"] is False
@@ -156,10 +156,40 @@ def test_read_from_file_returns_without_sleeping_when_the_result_is_available() 
     with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
             mock.patch("subprocess.Popen") as popen_mock, \
             mock.patch("time.sleep") as sleep_mock:
-        popen_mock.return_value.stdout.read.return_value = b'{"Success": true}'
+        popen_mock.return_value.communicate.return_value = (b'{"Success": true}', b"")
         result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=5)
 
     assert result["success"] is True
+    sleep_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("startup_time, remaining", [(1.5, 3.5), (6, 0)])
+def test_read_from_file_times_out_waiting_for_docker_exec(startup_time, remaining) -> None:
+    docker_manager = _create_docker_manager()
+    process = mock.Mock()
+    late_result = b'{"Success": true}'
+    # The result would be available at EOF, but not within the remaining budget.
+    process.stdout.read.return_value = late_result
+    process.communicate.side_effect = [subprocess.TimeoutExpired("docker exec", remaining), (late_result, b"")]
+
+    def start_exec(*args, **kwargs):
+        clock.return_value += startup_time
+        return process
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=mock.Mock()), \
+            mock.patch("time.monotonic", return_value=100) as clock, \
+            mock.patch("subprocess.Popen", side_effect=start_exec) as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        result = docker_manager.read_from_file("my-container", Path("result.json"), timeout=5)
+
+    assert result == {
+        "success": False,
+        "container-running": True,
+        "error": "Failed to read result from docker file result.json within 5 seconds. This could be due to "
+                 "an action taking longer than expected. Run 'docker logs my-container' for more information."
+    }
+    assert process.method_calls == [mock.call.communicate(timeout=remaining), mock.call.kill(), mock.call.communicate()]
+    popen_mock.assert_called_once()
     sleep_mock.assert_not_called()
 
 

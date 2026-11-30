@@ -524,15 +524,15 @@ class DockerManager:
         """
         from json import loads
         from shlex import quote
-        from subprocess import Popen, PIPE, CalledProcessError
-        from time import sleep, time
+        from subprocess import Popen, PIPE, CalledProcessError, TimeoutExpired
+        from time import monotonic, sleep
 
         command = ["docker", "exec", docker_container_name, "bash", "-c", f"cat {quote(docker_file.as_posix())}"]
-        start = time()
+        deadline = monotonic() + timeout
         success = False
         error_message = None
         container_running = True
-        while time() - start < timeout:
+        while monotonic() < deadline:
             try:
                 docker_container = self.get_container_by_name(docker_container_name)
                 if docker_container is None:
@@ -540,7 +540,14 @@ class DockerManager:
                     container_running = False
                     break
                 p = Popen(command, stdin=PIPE, stdout=PIPE, stderr=PIPE)
-                output = p.stdout.read().decode('utf-8')
+                try:
+                    stdout, _ = p.communicate(timeout=max(0, deadline - monotonic()))
+                except TimeoutExpired:
+                    p.kill()
+                    p.communicate()
+                    error_message = None
+                    break
+                output = stdout.decode('utf-8')
                 if output is not None and output != "":
                     success = True
                     break
