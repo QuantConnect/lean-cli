@@ -53,8 +53,6 @@ class PushManager:
         self._cloud_projects = []
         # Where each pushed project is after its push, which renames directories whose name is not valid locally or in the cloud
         self.pushed_project_paths: Dict[Path, Path] = {}
-        # Cloud ids of the libraries left encrypted in the cloud because their local files are not
-        self._libraries_kept_encrypted = set()
 
     def push_project(self, project: Path, encryption_action: Optional[ActionType]=None, encryption_key: Optional[Path]=None, force: Optional[bool]=False) -> None:
         """Pushes the given project from the local drive to the cloud.
@@ -83,18 +81,28 @@ class PushManager:
 
         organization_id = self._organization_manager.try_get_working_organization_id()
 
+        # a library pushed for the project that uses it gets no encryption key from the command, so its plain local files
+        # would replace its encrypted cloud files and remove its cloud encryption. Nothing is pushed then, because the
+        # projects that use the library can't always be pushed without it
+        libraries_encrypted_only_in_cloud = "', '".join(library.relative_to(Path.cwd()).as_posix()
+                                                         for library in associated_libraries_to_push
+                                                         if self._is_encrypted_only_in_cloud(library, organization_id))
+        if libraries_encrypted_only_in_cloud != "":
+            raise RuntimeError(f"Libraries encrypted in the cloud but not locally would lose their cloud encryption if "
+                               f"pushed with the project: '{libraries_encrypted_only_in_cloud}'. Encrypt each of them "
+                               f"locally with 'lean encrypt <library> --key' to keep it encrypted, or push it on its own "
+                               f"with --decrypt --key to decrypt it")
+
         for index, path in enumerate(all_projects_to_push, start=1):
 
             # Check if it's an associated library to push, we don't encrypt those.
-            is_associated_library = path in associated_libraries_to_push
-            encryption_action_value = encryption_action if not is_associated_library else None
-            encryption_key_value = encryption_key if not is_associated_library else None
+            encryption_action_value = encryption_action if path not in associated_libraries_to_push else None
+            encryption_key_value = encryption_key if path not in associated_libraries_to_push else None
             relative_path = path.relative_to(Path.cwd())
             try:
                 self._logger.info(f"[{index}/{len(all_projects_to_push)}] Pushing '{relative_path}'")
                 self.pushed_project_paths[path] = self._push_project(path, organization_id, encryption_action_value,
-                                                                     encryption_key_value, force=force,
-                                                                     keep_cloud_encryption=is_associated_library)
+                                                                     encryption_key_value, force=force)
             except Exception as ex:
                 from traceback import format_exc
                 self._logger.debug(format_exc().strip())
@@ -104,6 +112,17 @@ class PushManager:
                 all_pushed = False
 
         return all_pushed
+
+    def _is_encrypted_only_in_cloud(self, project: Path, organization_id: str) -> bool:
+        project_config = self._project_config_manager.get_project_config(project)
+        cloud_id = project_config.get("cloud-id")
+        if cloud_id is None or project_config.get("encrypted", False):
+            return False
+        try:
+            return self._get_cloud_project(cloud_id, organization_id).encrypted
+        except RequestFailedError:
+            # the push of the project reports the cloud project it can't read
+            return False
 
     def _get_local_libraries_cloud_ids(self, project_dir: Path) -> List[int]:
         project_config = self._project_config_manager.get_project_config(project_dir)
@@ -131,7 +150,7 @@ class PushManager:
 
         return local_libraries_cloud_ids
 
-    def _push_project(self, project_path: Path, organization_id: str, encryption_action: Optional[ActionType], encryption_key: Optional[Path], force: Optional[bool], suggested_rename_path: Path = None, keep_cloud_encryption: bool = False) -> Path:
+    def _push_project(self, project_path: Path, organization_id: str, encryption_action: Optional[ActionType], encryption_key: Optional[Path], force: Optional[bool], suggested_rename_path: Path = None) -> Path:
         """Pushes a single local project to the cloud.
 
         Raises an error with a descriptive message if the project cannot be pushed.
@@ -139,7 +158,6 @@ class PushManager:
         :param project_path: the local project to push
         :param organization_id: the id of the organization to push the project to
         :param suggested_rename_path: the path to move the project to.
-        :param keep_cloud_encryption: whether to refuse a push that would remove the cloud project's encryption
         :return: the path of the pushed project, which differs from project_path when the push renamed it
         """
 
@@ -203,8 +221,7 @@ class PushManager:
             if cloud_project.name != project_name:
                 # cloud project name was changed. Repeat steps to validate the new name locally.
                 self._logger.info(f"Received new name '{cloud_project.name}' for project '{project_name}' from QuantConnect.com")
-                return self._push_project(project_path, organization_id, encryption_action, encryption_key, force,
-                                          Path.cwd() / cloud_project.name, keep_cloud_encryption)
+                return self._push_project(project_path, organization_id, encryption_action, encryption_key, force, Path.cwd() / cloud_project.name)
 
             self._cloud_projects.append(cloud_project)
             organization_message_part = f" in organization '{organization_id}'" if organization_id is not None else ""
@@ -216,13 +233,6 @@ class PushManager:
         if local_encryption_state == True and encryption_key is None and local_encryption_key is not None:
             encryption_key = local_encryption_key
             encryption_action = ActionType.ENCRYPT if local_encryption_state else ActionType.DECRYPT
-        # a library pushed for the project that uses it gets no encryption key from the command, so its plain local
-        # files would replace the encrypted cloud files and turn the cloud library's encryption off
-        if keep_cloud_encryption and cloud_project.encrypted and encryption_action != ActionType.ENCRYPT:
-            self._libraries_kept_encrypted.add(cloud_project.projectId)
-            raise RuntimeError("its cloud project is encrypted and its local files are not, so pushing it would remove "
-                               "the cloud project's encryption. Push it on its own with --encrypt --key to keep the "
-                               "cloud project encrypted, or --decrypt --key to decrypt it")
         # Finalize pushing by updating locally modified metadata, files and libraries
         self._push_metadata(project_path, cloud_project, encryption_action, encryption_key, force)
         return project_path
@@ -323,14 +333,6 @@ class PushManager:
         if cloud_encryption_key != '' and update_args["encryption_key"] == cloud_encryption_key:
             del update_args["encryption_key"]
 
-        # the cloud writes the files and removes the key before it refuses an encrypted library in a project left
-        # unencrypted, so that push would leave the project half-written
-        if (update_args.get("encryption_key", cloud_encryption_key) == ''
-                and self._libraries_kept_encrypted.intersection(update_args["libraries"])):
-            raise RuntimeError("it uses a library whose cloud project stayed encrypted, and an unencrypted project can't "
-                               "use an encrypted library. Push it with --encrypt --key to keep it encrypted, or push the "
-                               "library on its own with --decrypt --key first")
-
         if not force:
             update_args["code_source_id"] = "cli"
         if update_args != {}:
@@ -344,6 +346,11 @@ class PushManager:
                 if update_args.get("encryption_key", cloud_encryption_key) != cloud_encryption_key:
                     raise
                 self._push_one_by_one(cloud_project, update_args)
+            finally:
+                # the update can change the cloud key even when it fails, so a later push to this cloud project, such as
+                # from another local copy of it, reads the key again
+                if "encryption_key" in update_args:
+                    self._cloud_projects = [p for p in self._cloud_projects if p.projectId != cloud_project.projectId]
 
             if "encryption_key" in update_args:
                 del update_args["encryption_key"]
