@@ -163,6 +163,24 @@ def test_read_from_file_returns_without_sleeping_when_the_result_is_available() 
     sleep_mock.assert_not_called()
 
 
+def test_read_from_file_reports_a_stopped_container_instead_of_waiting_for_the_timeout() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "exited"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=60)
+
+    assert result["success"] is False
+    assert result["container-running"] is False
+    assert "is not running" in result["error"]
+    popen_mock.assert_not_called()
+    sleep_mock.assert_not_called()
+
+
 def test_get_image_label_returns_the_label_of_the_image() -> None:
     docker_manager = _create_docker_manager()
 
