@@ -18,7 +18,8 @@ from typing import Any, List, Callable
 from lean.components.api.api_client import APIClient
 from lean.components.config.lean_config_manager import LeanConfigManager
 from lean.components.util.logger import Logger
-from lean.components.util.market_hours_database import parse_market_hours_database_entries
+from lean.components.util.market_hours_database import (MARKET_HOURS_DATABASE_FILE_NAMES,
+                                                        parse_market_hours_database_entries)
 from lean.models.errors import MoreInfoError, RequestFailedError
 
 
@@ -88,16 +89,9 @@ class DataDownloader:
                 _store_local_file(self._api_client.data.download_public_file(
                     "https://raw.githubusercontent.com/QuantConnect/Lean/master/Data/symbol-properties/symbol-properties-database.csv"),
                     data_dir / "symbol-properties" / "symbol-properties-database.csv")
-                market_hours_database = self._api_client.data.download_public_file(
-                    "https://raw.githubusercontent.com/QuantConnect/Lean/master/Data/market-hours/market-hours-database.json")
-                # Parsed before the file is opened, since opening it for writing empties it: a response the CLI can't
-                # read would replace a usable database with one it can't read either
-                try:
-                    parse_market_hours_database_entries(market_hours_database.decode("utf-8"))
-                except ValueError as e:
-                    self._logger.error(f"The downloaded market hours database is invalid, keeping the local one: {e}")
-                    return
-                _store_local_file(market_hours_database, data_dir / "market-hours" / "market-hours-database.json")
+                # LEAN reads market-hours.json, and versions that came before it read market-hours-database.json
+                for file_name in MARKET_HOURS_DATABASE_FILE_NAMES:
+                    self._update_market_hours_database(data_dir, file_name)
         except MoreInfoError as e:
             if "not found" in str(e):
                 pass
@@ -108,6 +102,36 @@ class DataDownloader:
                                f"Database update will be skipped")
         except Exception as e:
             self._logger.error(str(e))
+
+    def _update_market_hours_database(self, data_dir: Path, file_name: str) -> None:
+        """Downloads a market hours database file to the local data directory.
+
+        The local file is kept if the file can't be downloaded or the CLI can't read it, and that doesn't stop the
+        other market hours database file from being updated.
+
+        :param data_dir: the local data directory
+        :param file_name: the name of the market hours database file
+        """
+        try:
+            market_hours_database = self._api_client.data.download_public_file(
+                f"https://raw.githubusercontent.com/QuantConnect/Lean/master/Data/market-hours/{file_name}")
+        except Exception as e:
+            if getattr(getattr(e, "response", None), "status_code", None) == 404:
+                # The LEAN repository has one of the files only, when it's ahead of or behind this version of the CLI
+                self._logger.debug(f"The market hours database file {file_name} does not exist: {e}")
+            else:
+                self._logger.error(f"Could not download the market hours database file {file_name}, "
+                                   f"keeping the local one: {e}")
+            return
+        # Parsed before the file is opened, since opening it for writing empties it: a response the CLI can't
+        # read would replace a usable database with one it can't read either
+        try:
+            parse_market_hours_database_entries(market_hours_database.decode("utf-8"))
+        except ValueError as e:
+            self._logger.error(f"The downloaded market hours database file {file_name} is invalid, "
+                               f"keeping the local one: {e}")
+            return
+        _store_local_file(market_hours_database, data_dir / "market-hours" / file_name)
 
     def download_files(self, data_files: List[Any], overwrite: bool, organization_id: str) -> None:
         """Downloads files from QuantConnect Datasets to the local data directory.

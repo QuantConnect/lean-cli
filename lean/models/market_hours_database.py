@@ -12,7 +12,7 @@
 # limitations under the License.
 
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 from lean.models.pydantic import WrappedBaseModel, field_validator
 
@@ -23,8 +23,22 @@ class MarketHoursSegment(WrappedBaseModel):
 
 
 class MarketHoursDatabaseEntry(WrappedBaseModel):
+    """An entry of the market hours database, as it is in the file.
+
+    An entry of market-hours.json is for a market and one or more of its tickers. It names its schedule, its calendars
+    and its bank holidays calendars, which are defined once in the file for the entries that share them. It is delisted
+    if its tickers no longer trade and it is kept for their history.
+    An entry of market-hours-database.json has the hours of each day of the week and its holidays, early closes and
+    late opens.
+    """
+    market: Optional[str] = None
+    tickers: List[str] = []
+    delisted: bool = False
     dataTimeZone: str
     exchangeTimeZone: str
+    calendars: List[str] = []
+    bankHolidays: List[str] = []
+    schedule: Optional[str] = None
     monday: List[MarketHoursSegment] = []
     tuesday: List[MarketHoursSegment] = []
     wednesday: List[MarketHoursSegment] = []
