@@ -539,6 +539,10 @@ class DockerManager:
                     error_message = f"Container {docker_container_name} does not exist"
                     container_running = False
                     break
+                if docker_container.status != "running":
+                    error_message = f"Container {docker_container_name} is not running"
+                    container_running = False
+                    break
                 p = Popen(command, stdin=PIPE, stdout=PIPE, stderr=PIPE)
                 output = p.stdout.read().decode('utf-8')
                 if output is not None and output != "":
