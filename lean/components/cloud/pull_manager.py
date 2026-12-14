@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import List, Optional, Tuple
 from lean.components.api.api_client import APIClient
 from lean.components.config.project_config_manager import ProjectConfigManager
@@ -208,6 +208,32 @@ class PullManager:
 
         return local_project_path
 
+    @staticmethod
+    def _resolve_local_file_path(resolved_project_path: Path, cloud_file_name: str) -> Optional[Path]:
+        if not cloud_file_name or any(ord(ch) < 32 or ord(ch) == 127 for ch in cloud_file_name):
+            return None
+
+        if "\\" in cloud_file_name or ":" in cloud_file_name:
+            return None
+
+        if (PurePosixPath(cloud_file_name).is_absolute()
+                or PureWindowsPath(cloud_file_name).is_absolute()
+                or PureWindowsPath(cloud_file_name).drive != ""):
+            return None
+
+        if any(segment.strip() in ("", ".", "..") for segment in cloud_file_name.split("/")):
+            return None
+
+        try:
+            resolved_file_path = (resolved_project_path / PurePosixPath(cloud_file_name)).resolve()
+        except (OSError, ValueError):
+            return None
+
+        if resolved_file_path == resolved_project_path or not resolved_file_path.is_relative_to(resolved_project_path):
+            return None
+
+        return resolved_file_path
+
     def _pull_files(self, project: QCProject, local_project_path: Path, encryption_action: Optional[ActionType], encryption_key: Optional[Path]) -> None:
         """Pull the files of a single project.
 
@@ -223,13 +249,19 @@ class PullManager:
             organization_id = self._organization_manager.try_get_working_organization_id()
             cloud_files = get_appropriate_files_from_cloud_project(project, cloud_files, encryption_key, organization_id, encryption_action)
 
+        resolved_project_path = local_project_path.resolve()
+
         for cloud_file in cloud_files:
             self._last_file = cloud_file.name
 
             if cloud_file.isLibrary:
                 continue
 
-            local_file_path = local_project_path / cloud_file.name
+            local_file_path = self._resolve_local_file_path(resolved_project_path, cloud_file.name)
+            if local_file_path is None:
+                self._logger.warn(
+                    f"Skipping file with invalid path '{cloud_file.name}' in project '{project.name}'")
+                continue
 
             # Skip if the local file already exists with the correct content
             if local_file_path.exists():

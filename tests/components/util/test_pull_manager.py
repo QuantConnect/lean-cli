@@ -11,9 +11,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from datetime import datetime
 from pathlib import Path
 from typing import List, Any, Tuple
 from unittest import mock
+import os
 import platform
 import pytest
 
@@ -21,7 +23,7 @@ from lean.components.cloud.pull_manager import PullManager
 from lean.components.config.storage import Storage
 from lean.components.util.project_manager import ProjectManager
 from lean.container import container
-from lean.models.api import QCProject, QCLanguage, QCProjectLibrary
+from lean.models.api import QCProject, QCLanguage, QCProjectLibrary, QCFullFile
 from tests.test_helpers import create_fake_lean_cli_directory, create_api_project, create_lean_environments
 from tests.test_helpers import create_fake_lean_cli_project
 from lean.components import forbidden_characters
@@ -495,3 +497,94 @@ def test_pull_project_doesnt_pull_libraries_the_user_doesnt_have_access_to() -> 
          for library in test_library_own_libraries],
         any_order=True)
     library_manager.remove_lean_library_from_project.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_name", [
+    "../escaped.py",
+    "sub/../../escaped.py",
+    "..\\escaped.py",
+    "/tmp/escaped.py",
+    "C:/escaped.py",
+    "C:escaped.py",
+    "//server/share/escaped.py",
+    "./main.py",
+    "sub/./helper.py",
+    "sub//helper.py",
+    "sub/helper.py/",
+    "",
+    "   ",
+    ".. /escaped.py",
+    "evil.py\x00.txt",
+    "evil\n.py",
+])
+def test_pull_files_skips_invalid_paths_and_pulls_valid_nested_files(invalid_name: str) -> None:
+    create_fake_lean_cli_directory()
+
+    project_name = "Pull Path Safety"
+    cloud_project = create_api_project(2001, project_name)
+    now = datetime.now()
+
+    sentinel = Path.cwd() / "escaped.py"
+    sentinel.write_text("# original\n", encoding="utf-8")
+
+    cloud_files = [
+        QCFullFile(name=invalid_name, content="# overwritten\n", modified=now, isLibrary=False),
+        QCFullFile(name="main.py", content="# main\n", modified=now, isLibrary=False),
+        QCFullFile(name="sub/helper.py", content="# helper\n", modified=now, isLibrary=False),
+        QCFullFile(name="v1.2/my.helper.py", content="# dotted\n", modified=now, isLibrary=False),
+    ]
+
+    api_client = mock.Mock()
+    api_client.files.get_all = mock.MagicMock(return_value=cloud_files)
+    api_client.lean.environments = mock.MagicMock(return_value=create_lean_environments())
+
+    pull_manager = _create_pull_manager(api_client, container.project_config_manager)
+    pull_manager.pull_projects([cloud_project], [cloud_project])
+
+    assert sentinel.read_text(encoding="utf-8") == "# original\n"
+
+    project_path = Path.cwd() / project_name
+    assert (project_path / "main.py").read_text(encoding="utf-8") == "# main\n"
+    assert (project_path / "sub" / "helper.py").read_text(encoding="utf-8") == "# helper\n"
+    assert (project_path / "v1.2" / "my.helper.py").read_text(encoding="utf-8") == "# dotted\n"
+
+    pull_manager._logger.warn.assert_called_once()
+    assert invalid_name in pull_manager._logger.warn.call_args[0][0]
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Creating symlinks requires elevated privileges on Windows")
+def test_pull_files_skips_symlink_escapes() -> None:
+    create_fake_lean_cli_directory()
+
+    project_name = "Pull Symlink Safety"
+    project_path = Path.cwd() / project_name
+    project_path.mkdir()
+
+    outside_dir = Path.cwd() / "outside_dir"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "target.py"
+    outside_file.write_text("# untouched\n", encoding="utf-8")
+
+    os.symlink(outside_dir, project_path / "linked_dir")
+    os.symlink(outside_file, project_path / "linked_file.py")
+
+    cloud_project = create_api_project(2002, project_name)
+    now = datetime.now()
+    cloud_files = [
+        QCFullFile(name="linked_dir/created.py", content="# escaped\n", modified=now, isLibrary=False),
+        QCFullFile(name="linked_file.py", content="# overwritten\n", modified=now, isLibrary=False),
+        QCFullFile(name="main.py", content="# safe\n", modified=now, isLibrary=False),
+    ]
+
+    api_client = mock.Mock()
+    api_client.files.get_all = mock.MagicMock(return_value=cloud_files)
+    api_client.lean.environments = mock.MagicMock(return_value=create_lean_environments())
+
+    pull_manager = _create_pull_manager(api_client, container.project_config_manager)
+    pull_manager.pull_projects([cloud_project], [cloud_project])
+
+    assert not (outside_dir / "created.py").exists()
+    assert outside_file.read_text(encoding="utf-8") == "# untouched\n"
+    assert (project_path / "main.py").read_text(encoding="utf-8") == "# safe\n"
+    assert pull_manager._logger.warn.call_count == 2
+
