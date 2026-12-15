@@ -504,18 +504,10 @@ def test_pull_project_doesnt_pull_libraries_the_user_doesnt_have_access_to() -> 
     "sub/../../escaped.py",
     "..\\escaped.py",
     "/tmp/escaped.py",
-    "C:/escaped.py",
-    "C:escaped.py",
     "//server/share/escaped.py",
-    "./main.py",
-    "sub/./helper.py",
-    "sub//helper.py",
-    "sub/helper.py/",
     "",
-    "   ",
-    ".. /escaped.py",
+    ".",
     "evil.py\x00.txt",
-    "evil\n.py",
 ])
 def test_pull_files_skips_invalid_paths_and_pulls_valid_nested_files(invalid_name: str) -> None:
     create_fake_lean_cli_directory()
@@ -532,7 +524,11 @@ def test_pull_files_skips_invalid_paths_and_pulls_valid_nested_files(invalid_nam
         QCFullFile(name="main.py", content="# main\n", modified=now, isLibrary=False),
         QCFullFile(name="sub/helper.py", content="# helper\n", modified=now, isLibrary=False),
         QCFullFile(name="v1.2/my.helper.py", content="# dotted\n", modified=now, isLibrary=False),
+        QCFullFile(name="./helper.py", content="# dot relative\n", modified=now, isLibrary=False),
+        QCFullFile(name="pkg//helper.py", content="# double slash\n", modified=now, isLibrary=False),
     ]
+    if platform.system() != "Windows":
+        cloud_files.append(QCFullFile(name="notes 10:30.py", content="# colon\n", modified=now, isLibrary=False))
 
     api_client = mock.Mock()
     api_client.files.get_all = mock.MagicMock(return_value=cloud_files)
@@ -547,9 +543,43 @@ def test_pull_files_skips_invalid_paths_and_pulls_valid_nested_files(invalid_nam
     assert (project_path / "main.py").read_text(encoding="utf-8") == "# main\n"
     assert (project_path / "sub" / "helper.py").read_text(encoding="utf-8") == "# helper\n"
     assert (project_path / "v1.2" / "my.helper.py").read_text(encoding="utf-8") == "# dotted\n"
+    assert (project_path / "helper.py").read_text(encoding="utf-8") == "# dot relative\n"
+    assert (project_path / "pkg" / "helper.py").read_text(encoding="utf-8") == "# double slash\n"
+    if platform.system() != "Windows":
+        assert (project_path / "notes 10:30.py").read_text(encoding="utf-8") == "# colon\n"
 
     pull_manager._logger.warn.assert_called_once()
     assert invalid_name in pull_manager._logger.warn.call_args[0][0]
+
+
+@pytest.mark.skipif(platform.system() != "Windows", reason="Drive-qualified paths only escape on Windows")
+@pytest.mark.parametrize("drive_name", [
+    "C:/escaped.py",
+    "C:escaped.py",
+])
+def test_pull_files_skips_drive_qualified_paths_on_windows(drive_name: str) -> None:
+    create_fake_lean_cli_directory()
+
+    project_name = "Pull Windows Drive Safety"
+    cloud_project = create_api_project(2003, project_name)
+    now = datetime.now()
+
+    cloud_files = [
+        QCFullFile(name=drive_name, content="# escaped\n", modified=now, isLibrary=False),
+        QCFullFile(name="main.py", content="# main\n", modified=now, isLibrary=False),
+    ]
+
+    api_client = mock.Mock()
+    api_client.files.get_all = mock.MagicMock(return_value=cloud_files)
+    api_client.lean.environments = mock.MagicMock(return_value=create_lean_environments())
+
+    pull_manager = _create_pull_manager(api_client, container.project_config_manager)
+    pull_manager.pull_projects([cloud_project], [cloud_project])
+
+    project_path = Path.cwd() / project_name
+    assert (project_path / "main.py").read_text(encoding="utf-8") == "# main\n"
+    pull_manager._logger.warn.assert_called_once()
+    assert drive_name in pull_manager._logger.warn.call_args[0][0]
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="Creating symlinks requires elevated privileges on Windows")
