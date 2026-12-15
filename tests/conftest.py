@@ -53,7 +53,9 @@ def initialize_container(docker_manager_to_use=None, lean_runner_to_use=None, ap
     # Configure download_public_file to return bytes
     mock_csv_content = b"symbol,property\nAAPL,value\n"
     mock_json_content = b'{"entries": {}}'
-    api_client.data.download_public_file = mock.MagicMock(side_effect=[mock_csv_content, mock_json_content])
+    # The symbol properties database, followed by the two market hours database files
+    api_client.data.download_public_file = mock.MagicMock(side_effect=[mock_csv_content, mock_json_content,
+                                                                       mock_json_content])
 
     if api_client_to_use:
         api_client = api_client_to_use
