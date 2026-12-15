@@ -223,13 +223,32 @@ class PullManager:
             organization_id = self._organization_manager.try_get_working_organization_id()
             cloud_files = get_appropriate_files_from_cloud_project(project, cloud_files, encryption_key, organization_id, encryption_action)
 
+        resolved_project_path = local_project_path.resolve()
+
         for cloud_file in cloud_files:
             self._last_file = cloud_file.name
 
             if cloud_file.isLibrary:
                 continue
 
-            local_file_path = local_project_path / cloud_file.name
+            local_file_path: Optional[Path] = None
+            if "\\" not in cloud_file.name and "\x00" not in cloud_file.name and not Path(cloud_file.name).anchor:
+                try:
+                    candidate = resolved_project_path / cloud_file.name
+                    resolved_candidate = candidate.resolve()
+                    resolved_parent = candidate.parent.resolve()
+                    if (resolved_candidate != resolved_project_path
+                            and resolved_candidate.is_relative_to(resolved_project_path)
+                            and resolved_parent.is_relative_to(resolved_project_path)
+                            and candidate.name not in ("", ".", "..")):
+                        local_file_path = resolved_parent / candidate.name
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
+            if local_file_path is None:
+                self._logger.warn(
+                    f"Skipping file with invalid path '{cloud_file.name}' in project '{project.name}'")
+                continue
 
             # Skip if the local file already exists with the correct content
             if local_file_path.exists():
