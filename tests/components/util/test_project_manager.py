@@ -238,34 +238,36 @@ def test_get_source_files_ignores_conda_virtual_environment(directory: str) -> N
     assert files_to_sync == [main_file]
 
 
-def test_get_source_files_ignores_nested_lean_projects_and_keeps_ordinary_subdirectories() -> None:
-    project_path = Path.cwd() / "Top"
-    files = [
-        project_path / "config.json",
-        project_path / "main.py",
-        project_path / "utils" / "helper.py",
-        project_path / "sub" / "shared.py",
-        project_path / "Nested" / "config.json",
-        project_path / "Nested" / "main.py",
-        project_path / "Nested" / "research.ipynb",
-        project_path / "sub" / "DeepNested" / "config.json",
-        project_path / "sub" / "DeepNested" / "main.py",
-    ]
-    for file in files:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.touch()
+def test_get_source_files_and_copy_code_retain_files_in_subdirectories_with_config_json() -> None:
+    project_path = Path.cwd() / "Strategy"
+    (project_path / "indicators").mkdir(parents=True)
+    (project_path / "Nested").mkdir(parents=True)
+
+    main_file = project_path / "main.py"
+    main_file.write_text("from indicators.trend_helper import trend", encoding="utf-8")
+    helper_file = project_path / "indicators" / "trend_helper.py"
+    helper_file.write_text("def trend(): return 1", encoding="utf-8")
+    module_config = project_path / "indicators" / "config.json"
+    module_config.write_text('{"period": 30}', encoding="utf-8")
+    nested_config = project_path / "Nested" / "config.json"
+    nested_config.write_text('{"algorithm-language": "Python"}', encoding="utf-8")
+    nested_main = project_path / "Nested" / "main.py"
+    nested_main.write_text("# nested", encoding="utf-8")
 
     project_manager = _create_project_manager()
 
     assert sorted(project_manager.get_source_files(project_path)) == sorted([
-        project_path / "main.py",
-        project_path / "utils" / "helper.py",
-        project_path / "sub" / "shared.py",
+        main_file,
+        helper_file,
+        nested_main,
     ])
-    assert sorted(project_manager.get_source_files(project_path / "Nested")) == sorted([
-        project_path / "Nested" / "main.py",
-        project_path / "Nested" / "research.ipynb",
-    ])
+
+    output_dir = Path.cwd() / "snapshot"
+    project_manager.copy_code(project_path, output_dir)
+    assert (output_dir / "main.py").read_text(encoding="utf-8") == "from indicators.trend_helper import trend"
+    assert (output_dir / "indicators" / "trend_helper.py").read_text(encoding="utf-8") == "def trend(): return 1"
+    assert (output_dir / "Nested" / "main.py").read_text(encoding="utf-8") == "# nested"
+    assert module_config.read_text(encoding="utf-8") == '{"period": 30}'
 
 
 def test_update_last_modified_time_updates_file_properties() -> None:

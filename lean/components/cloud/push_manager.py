@@ -93,18 +93,20 @@ class PushManager:
         used_names: Optional[Set[str]] = None
         if has_current_directory:
             # Push shallower projects before nested ones so cwd's name is resolved before any child checks for collisions
-            all_projects_to_push = associated_libraries_to_push + sorted(projects_to_push,
-                                                                         key=lambda p: len(p.resolve().parts))
+            all_projects_to_push = associated_libraries_to_push + sorted(
+                projects_to_push,
+                key=lambda p: (len(p.resolve().parts), p.resolve().as_posix())
+            )
             used_names = set()
             try:
                 cwd_local_name = self._get_project_relative_path(cwd, use_cli_root=True).as_posix()
-                used_names.add(cwd_local_name)
+                used_names.add(cwd_local_name.casefold())
                 cwd_assigned_name = self._get_assigned_cloud_name(
                     self._project_config_manager.get_project_config(cwd),
                     cwd_local_name
                 )
                 if cwd_assigned_name is not None:
-                    used_names.add(cwd_assigned_name)
+                    used_names.add(cwd_assigned_name.casefold())
             except Exception:
                 pass
 
@@ -118,7 +120,9 @@ class PushManager:
                 relative_path = Path(".")
             else:
                 relative_path = path.relative_to(Path.cwd())
-            use_cli_root_name = is_current_directory or (used_names is not None and relative_path.as_posix() in used_names)
+            use_cli_root_name = is_current_directory or (
+                used_names is not None and relative_path.as_posix().casefold() in used_names
+            )
             try:
                 if use_cli_root_name:
                     relative_path = self._get_project_relative_path(path, use_cli_root=True)
@@ -203,7 +207,7 @@ class PushManager:
         :param organization_id: the id of the organization to push the project to
         :param suggested_rename_path: the path to move the project to.
         :param use_cli_root_name: whether to name the project relative to the Lean CLI root without moving it locally
-        :param used_names: cloud names already claimed by projects in the current batch
+        :param used_names: case-folded cloud names already claimed by projects in the current batch
         :return: the path of the pushed project, which differs from project_path when the push renamed it
         """
 
@@ -258,13 +262,10 @@ class PushManager:
             if encryption_key is not None:
                 encryption_key = self._project_manager.get_path_after_project_rename(encryption_key, old_project_path, project_path)
 
-            if used_names is not None and project_name in used_names:
+            if used_names is not None and project_name.casefold() in used_names:
                 use_cli_root_name = True
                 local_name = self._get_project_relative_path(project_path, use_cli_root=True).as_posix()
                 project_name = local_name
-
-        if used_names is not None:
-            used_names.add(local_name)
 
         # Find the cloud project to push the files to
         assigned_cloud_name = None
@@ -301,7 +302,8 @@ class PushManager:
             self._logger.info(f"Successfully created cloud project '{cloud_project.name}'{organization_message_part}")
 
         if used_names is not None:
-            used_names.add(project_name)
+            used_names.add(local_name.casefold())
+            used_names.add(project_name.casefold())
 
         # Handle mismatch cases
         from lean.components.util.encryption_helper import validate_key_and_encryption_state_for_cloud_project
@@ -329,6 +331,30 @@ class PushManager:
         :param project: the local project to push the files of
         """
         paths = self._project_manager.get_source_files(project)
+        if project.resolve() == Path.cwd().resolve():
+            nested_project_dirs: Dict[Path, bool] = {}
+            filtered_paths = []
+            for path in paths:
+                subdir = project
+                for part in path.relative_to(project).parts[:-1]:
+                    subdir = subdir / part
+                    if subdir not in nested_project_dirs:
+                        config = self._project_config_manager.try_read_project_config(subdir)
+                        if isinstance(config, dict):
+                            language = config.get("algorithm-language")
+                            cloud_id = config.get("cloud-id")
+                            is_nested_project = (
+                                (isinstance(language, str) and language in QCLanguage.__members__) or
+                                (isinstance(cloud_id, int) and not isinstance(cloud_id, bool) and cloud_id > 0)
+                            )
+                        else:
+                            is_nested_project = False
+                        nested_project_dirs[subdir] = is_nested_project
+                    if nested_project_dirs[subdir]:
+                        break
+                else:
+                    filtered_paths.append(path)
+            paths = filtered_paths
         if encryption_key:
             from lean.components.util.encryption_helper import get_appropriate_files_from_local_project
             organization_id = self._organization_manager.try_get_working_organization_id()

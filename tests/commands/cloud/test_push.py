@@ -1023,7 +1023,7 @@ def test_cloud_push_from_inside_project_repeats_after_cloud_assigned_name(
         normalized = name.replace(".", "")
         assigned = normalized
         suffix = 1
-        while any(p.name == assigned for p in projects_by_id.values()):
+        while any(p.name.casefold() == assigned.casefold() for p in projects_by_id.values()):
             assigned = f"{normalized} {suffix}"
             suffix += 1
         project = create_api_project(next_id, assigned)
@@ -1038,7 +1038,8 @@ def test_cloud_push_from_inside_project_repeats_after_cloud_assigned_name(
         if new_name is not None and new_name != project.name:
             if "." in new_name:
                 raise RequestFailedError(mock.Mock(status_code=400), "Unsupported special character")
-            if any(p.projectId != project_id and p.name == new_name for p in projects_by_id.values()):
+            if any(p.projectId != project_id and p.name.casefold() == new_name.casefold()
+                   for p in projects_by_id.values()):
                 raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
             project.name = new_name
         uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
@@ -1070,12 +1071,13 @@ def test_cloud_push_from_inside_project_repeats_after_cloud_assigned_name(
     assert project_path.is_dir()
 
 
-def test_cloud_push_from_inside_project_with_colliding_nested_project() -> None:
+@pytest.mark.parametrize("inner_name", ["Twin", "twin"])
+def test_cloud_push_from_inside_project_with_colliding_nested_project(inner_name: str) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
     outer_path = workspace_root / "Twin"
-    inner_path = outer_path / "Twin"
+    inner_path = outer_path / inner_name
     (workspace_root / "Python Project").rename(outer_path)
     (workspace_root / "CSharp Project").rename(inner_path)
 
@@ -1095,7 +1097,8 @@ def test_cloud_push_from_inside_project_with_colliding_nested_project() -> None:
         project = projects_by_id[project_id]
         new_name = kwargs.get("name")
         if new_name is not None and new_name != project.name:
-            if any(p.projectId != project_id and p.name == new_name for p in projects_by_id.values()):
+            if any(p.projectId != project_id and p.name.casefold() == new_name.casefold()
+                   for p in projects_by_id.values()):
                 raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
             project.name = new_name
         uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
@@ -1105,13 +1108,13 @@ def test_cloud_push_from_inside_project_with_colliding_nested_project() -> None:
     api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
     api_client.projects.update = mock.MagicMock(side_effect=update_project)
 
-    # First push only Twin/Twin from workspace root
+    # First push only Twin/<inner_name> from workspace root
     init_container(api_client_to_use=api_client)
-    first_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Twin/Twin"])
+    first_result = CliRunner().invoke(lean, ["cloud", "push", "--project", f"Twin/{inner_name}"])
     assert first_result.exit_code == 0
     assert "Cannot push" not in first_result.output
     inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
-    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
 
     # Edit both and push from inside outer Twin
     (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
@@ -1124,7 +1127,7 @@ def test_cloud_push_from_inside_project_with_colliding_nested_project() -> None:
 
     outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
     assert projects_by_id[outer_id].name == "Twin"
-    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
     assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
     assert uploaded_files[outer_id]["main.py"] == "# outer edit"
     assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
@@ -1135,27 +1138,81 @@ def test_cloud_push_current_directory_excludes_nested_project_files_and_keeps_su
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
-    top_path = workspace_root / "Top"
-    nested_path = top_path / "Nested"
-    (workspace_root / "Python Project").rename(top_path)
+    strategy_path = workspace_root / "Strategy"
+    nested_path = strategy_path / "Nested"
+    (workspace_root / "Python Project").rename(strategy_path)
     (workspace_root / "CSharp Project").rename(nested_path)
-    (top_path / "utils").mkdir()
-    (top_path / "utils" / "helper.py").write_text("# top helper", encoding="utf-8")
+    (strategy_path / "utils").mkdir()
+    (strategy_path / "utils" / "helper.py").write_text("# top helper", encoding="utf-8")
+    (strategy_path / "indicators").mkdir()
+    indicator_config = strategy_path / "indicators" / "config.json"
+    indicator_config.write_text('{"period": 30}', encoding="utf-8")
+    (strategy_path / "indicators" / "trend_helper.py").write_text("# trend helper", encoding="utf-8")
+    (strategy_path / "notes").mkdir()
+    notes_config = strategy_path / "notes" / "config.json"
+    notes_config_bytes = b'{\n    // local note settings\n    "period": 10\n}\n'
+    notes_config.write_bytes(notes_config_bytes)
+    (strategy_path / "notes" / "note_helper.py").write_text("# note helper", encoding="utf-8")
     (nested_path / "Main.cs").write_text("// edited child", encoding="utf-8")
-    os.chdir(top_path)
 
-    cloud_project = create_api_project(50, "Top")
+    projects_by_id = {}
+    uploaded_files = {}
+    next_id = 50
+
+    def create_project(name, language, org_id):
+        nonlocal next_id
+        project = create_api_project(next_id, name)
+        project.language = language
+        projects_by_id[next_id] = project
+        next_id += 1
+        return project
+
+    def update_project(project_id, **kwargs):
+        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
+
     api_client = mock.Mock()
-    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
-    api_client.projects.update = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=create_project)
+    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
+    api_client.projects.update = mock.MagicMock(side_effect=update_project)
+
+    # Pushing from the workspace root retains the existing file set (including indicators/trend_helper.py)
+    init_container(api_client_to_use=api_client)
+    workspace_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Strategy"])
+    assert workspace_result.exit_code == 0
+    assert "Cannot push" not in workspace_result.output
+    strategy_id = container.project_config_manager.get_project_config(strategy_path).get("cloud-id")
+    assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
+    assert "notes/note_helper.py" in uploaded_files[strategy_id]
+    assert indicator_config.read_text(encoding="utf-8") == '{"period": 30}'
+    assert notes_config.read_bytes() == notes_config_bytes
+
+    # Pushing the current directory excludes Nested/* while keeping module-settings subdirectories untouched
+    os.chdir(strategy_path)
+    init_container(api_client_to_use=api_client)
+    cwd_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "."])
+    assert cwd_result.exit_code == 0
+    assert "Cannot push" not in cwd_result.output
+    assert set(uploaded_files[strategy_id]) == {
+        "main.py",
+        "research.ipynb",
+        "utils/helper.py",
+        "indicators/trend_helper.py",
+        "notes/note_helper.py",
+    }
+    assert uploaded_files[strategy_id]["indicators/trend_helper.py"] == "# trend helper"
+    assert indicator_config.read_text(encoding="utf-8") == '{"period": 30}'
+    assert notes_config.read_bytes() == notes_config_bytes
+
+    # Even after a bare `lean cloud push` runs inside Strategy, a follow-up `--project .` still keeps trend_helper.py
+    init_container(api_client_to_use=api_client)
+    CliRunner().invoke(lean, ["cloud", "push"])
+    nested_id = container.project_config_manager.get_project_config(nested_path).get("cloud-id")
+    assert set(uploaded_files[nested_id]) == {"Main.cs", "Research.ipynb"}
 
     init_container(api_client_to_use=api_client)
-    result = CliRunner().invoke(lean, ["cloud", "push", "--project", "."])
+    repeat_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "."])
+    assert repeat_result.exit_code == 0
+    assert "Cannot push" not in repeat_result.output
+    assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
 
-    assert result.exit_code == 0
-    assert "Cannot push" not in result.output
-    api_client.projects.update.assert_called_once()
-    uploaded = {file["name"]: file["content"] for file in api_client.projects.update.call_args.kwargs["files"]}
-    assert set(uploaded) == {"main.py", "research.ipynb", "utils/helper.py"}
-    assert uploaded["utils/helper.py"] == "# top helper"
 

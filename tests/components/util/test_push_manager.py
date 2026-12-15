@@ -944,8 +944,8 @@ def _create_stateful_cloud_api(initial_projects: Optional[List[QCProject]] = Non
         normalized = name.replace(".", "").replace(":", "")
         assigned_name = normalized
         suffix = 1
-        existing_names = {p.name for p in projects_by_id.values()}
-        while assigned_name in existing_names:
+        existing_names = {p.name.casefold() for p in projects_by_id.values()}
+        while assigned_name.casefold() in existing_names:
             assigned_name = f"{normalized} {suffix}"
             suffix += 1
         project = create_api_project(next_id, assigned_name)
@@ -964,7 +964,8 @@ def _create_stateful_cloud_api(initial_projects: Optional[List[QCProject]] = Non
             if "." in new_name or ":" in new_name:
                 raise RequestFailedError(mock.Mock(status_code=400),
                                          f"Project name contains unsupported special character")
-            if any(p.projectId != project_id and p.name == new_name for p in projects_by_id.values()):
+            if any(p.projectId != project_id and p.name.casefold() == new_name.casefold()
+                   for p in projects_by_id.values()):
                 raise RequestFailedError(mock.Mock(status_code=400),
                                          f"Given name already exist in your organization. Received: '{new_name}'")
             project.name = new_name
@@ -1121,21 +1122,23 @@ def test_push_projects_ignores_stale_assigned_name_when_cloud_id_changes_or_is_r
     assert not container.project_config_manager.get_project_config(project_path).has("cloud-assigned-name")
 
 
+@pytest.mark.parametrize("inner_name", ["Twin", "twin"])
 @pytest.mark.parametrize("reverse_order", [False, True])
-def test_push_projects_from_inside_project_disambiguates_colliding_nested_project(reverse_order: bool) -> None:
+def test_push_projects_from_inside_project_disambiguates_colliding_nested_project(
+        inner_name: str, reverse_order: bool) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
     outer_path = workspace_root / "Twin"
-    inner_path = outer_path / "Twin"
+    inner_path = outer_path / inner_name
     (workspace_root / "Python Project").rename(outer_path)
     (workspace_root / "CSharp Project").rename(inner_path)
 
-    # Push only Twin/Twin from workspace root first
+    # Push only Twin/<inner_name> from workspace root first
     api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
     assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path])
     inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
-    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
 
     # Edit both and push from inside outer Twin
     (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
@@ -1149,22 +1152,26 @@ def test_push_projects_from_inside_project_disambiguates_colliding_nested_projec
     assert outer_id != inner_id
     assert outer_path.is_dir()
     assert inner_path.is_dir()
-    assert not (inner_path / "Twin").exists()
+    assert not (inner_path / inner_name).exists()
     assert projects_by_id[outer_id].name == "Twin"
-    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
     assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
     assert uploaded_files[outer_id]["main.py"] == "# outer edit"
     assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
     assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
 
 
-def test_push_projects_from_inside_project_disambiguates_deep_and_chained_collisions() -> None:
+@pytest.mark.parametrize("names", [
+    ("Twin", "Twin", "Twin"),
+    ("Twin", "twin", "TWIN"),
+])
+def test_push_projects_from_inside_project_disambiguates_deep_and_chained_collisions(names: tuple) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
-    level1 = workspace_root / "Twin"
-    level2 = level1 / "Twin"
-    level3 = level2 / "Twin"
+    level1 = workspace_root / names[0]
+    level2 = level1 / names[1]
+    level3 = level2 / names[2]
     (workspace_root / "Python Project").rename(level1)
     container.project_manager.create_new_project(level2, QCLanguage.Python)
     (level2 / "main.py").write_text("# level 2", encoding="utf-8")
@@ -1179,26 +1186,27 @@ def test_push_projects_from_inside_project_disambiguates_deep_and_chained_collis
     id1 = container.project_config_manager.get_project_config(level1).get("cloud-id")
     id2 = container.project_config_manager.get_project_config(level2).get("cloud-id")
     id3 = container.project_config_manager.get_project_config(level3).get("cloud-id")
-    assert projects_by_id[id1].name == "Twin"
-    assert projects_by_id[id2].name == "Twin/Twin"
-    assert projects_by_id[id3].name == "Twin/Twin/Twin"
+    assert projects_by_id[id1].name == names[0]
+    assert projects_by_id[id2].name == f"{names[0]}/{names[1]}"
+    assert projects_by_id[id3].name == f"{names[0]}/{names[1]}/{names[2]}"
     assert uploaded_files[id1]["main.py"] == "# level 1"
     assert uploaded_files[id2]["main.py"] == "# level 2"
     assert uploaded_files[id3]["main.py"] == "# level 3"
 
 
-def test_push_projects_from_inside_project_disambiguates_collision_with_assigned_cloud_name() -> None:
+@pytest.mark.parametrize("inner_name", ["Twin 1", "twin 1"])
+def test_push_projects_from_inside_project_disambiguates_collision_with_assigned_cloud_name(inner_name: str) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
     outer_path = workspace_root / "Twin"
-    inner_path = outer_path / "Twin 1"
+    inner_path = outer_path / inner_name
     (workspace_root / "Python Project").rename(outer_path)
     container.project_manager.create_new_project(inner_path, QCLanguage.Python)
     (outer_path / "main.py").write_text("# outer v1", encoding="utf-8")
     (inner_path / "main.py").write_text("# inner v1", encoding="utf-8")
 
-    # Pre-occupy "Twin" so outer Twin gets cloud-assigned "Twin 1", colliding with inner's cwd-relative name "Twin 1"
+    # Pre-occupy "Twin" so outer Twin gets cloud-assigned "Twin 1", colliding with inner's cwd-relative name
     api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([create_api_project(10, "Twin")])
     os.chdir(outer_path)
 
@@ -1207,7 +1215,7 @@ def test_push_projects_from_inside_project_disambiguates_collision_with_assigned
     outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
     inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
     assert projects_by_id[outer_id].name == "Twin 1"
-    assert projects_by_id[inner_id].name == "Twin/Twin 1"
+    assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
 
     # Second invocation in reversed order still disambiguates using the persisted assigned name
     (outer_path / "main.py").write_text("# outer v2", encoding="utf-8")
@@ -1215,7 +1223,7 @@ def test_push_projects_from_inside_project_disambiguates_collision_with_assigned
     assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path, outer_path])
 
     assert projects_by_id[outer_id].name == "Twin 1"
-    assert projects_by_id[inner_id].name == "Twin/Twin 1"
+    assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
     assert uploaded_files[outer_id]["main.py"] == "# outer v2"
     assert uploaded_files[inner_id]["main.py"] == "# inner v2"
 
@@ -1248,12 +1256,17 @@ def test_push_projects_disambiguated_child_with_cloud_assigned_name_does_not_mov
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")
-def test_push_projects_from_inside_project_disambiguates_child_sanitized_to_parent_name() -> None:
+@pytest.mark.parametrize("raw_inner_name,expected_inner_name", [
+    ("Twin:", "Twin"),
+    ("twin:", "twin"),
+])
+def test_push_projects_from_inside_project_disambiguates_child_sanitized_to_parent_name(
+        raw_inner_name: str, expected_inner_name: str) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
     outer_path = workspace_root / "Twin"
-    inner_path = outer_path / "Twin:"
+    inner_path = outer_path / raw_inner_name
     (workspace_root / "Python Project").rename(outer_path)
     container.project_manager.create_new_project(inner_path, QCLanguage.Python)
     (inner_path / "main.py").write_text("# inner", encoding="utf-8")
@@ -1262,11 +1275,191 @@ def test_push_projects_from_inside_project_disambiguates_child_sanitized_to_pare
     api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
     assert _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
 
-    renamed_inner = outer_path / "Twin"
+    renamed_inner = outer_path / expected_inner_name
     assert renamed_inner.is_dir()
     outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
     inner_id = container.project_config_manager.get_project_config(renamed_inner).get("cloud-id")
     assert projects_by_id[outer_id].name == "Twin"
-    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert projects_by_id[inner_id].name == f"Twin/{expected_inner_name}"
     assert uploaded_files[inner_id]["main.py"] == "# inner"
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="Requires case-sensitive filesystem")
+def test_push_projects_from_inside_project_disambiguates_case_variant_siblings_deterministically() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    upper_child = outer_path / "Twin"
+    lower_child = outer_path / "twin"
+    (workspace_root / "Python Project").rename(outer_path)
+    container.project_manager.create_new_project(upper_child, QCLanguage.Python)
+    container.project_manager.create_new_project(lower_child, QCLanguage.Python)
+    (outer_path / "main.py").write_text("# outer v1", encoding="utf-8")
+    (upper_child / "main.py").write_text("# upper v1", encoding="utf-8")
+    (lower_child / "main.py").write_text("# lower v1", encoding="utf-8")
+    os.chdir(outer_path)
+
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
+    assert _create_push_manager(api_client, container.project_manager).push_projects(
+        [lower_child, upper_child, outer_path]
+    )
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    upper_id = container.project_config_manager.get_project_config(upper_child).get("cloud-id")
+    lower_id = container.project_config_manager.get_project_config(lower_child).get("cloud-id")
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[upper_id].name == "Twin/Twin"
+    assert projects_by_id[lower_id].name == "Twin/twin 1"
+
+    (outer_path / "main.py").write_text("# outer v2", encoding="utf-8")
+    (upper_child / "main.py").write_text("# upper v2", encoding="utf-8")
+    (lower_child / "main.py").write_text("# lower v2", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects(
+        [lower_child, upper_child, outer_path]
+    )
+    assert uploaded_files[outer_id]["main.py"] == "# outer v2"
+    assert uploaded_files[upper_id]["main.py"] == "# upper v2"
+    assert uploaded_files[lower_id]["main.py"] == "# lower v2"
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="Requires case-sensitive filesystem")
+def test_push_projects_child_renamed_by_cloud_casing_does_not_self_collide() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Parent"
+    child_path = outer_path / "child"
+    (workspace_root / "Python Project").rename(outer_path)
+    container.project_manager.create_new_project(child_path, QCLanguage.Python)
+    (outer_path / "main.py").write_text("# parent", encoding="utf-8")
+    (child_path / "main.py").write_text("# child", encoding="utf-8")
+    os.chdir(outer_path)
+
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
+    real_create = api_client.projects.create.side_effect
+
+    def create_with_casing(name: str, language: QCLanguage, organization_id: Optional[str]) -> QCProject:
+        return real_create("Child" if name == "child" else name, language, organization_id)
+
+    api_client.projects.create.side_effect = create_with_casing
+
+    assert _create_push_manager(api_client, container.project_manager).push_projects([outer_path, child_path])
+
+    renamed_child = outer_path / "Child"
+    assert renamed_child.is_dir()
+    child_id = container.project_config_manager.get_project_config(renamed_child).get("cloud-id")
+    assert projects_by_id[child_id].name == "Child"
+    assert uploaded_files[child_id]["main.py"] == "# child"
+
+
+@pytest.mark.parametrize("project_arg_factory", [
+    lambda project_path: project_path,
+    lambda _: Path("."),
+    lambda project_path: Path("..") / project_path.name,
+])
+def test_push_projects_from_inside_project_excludes_nested_lean_projects_and_keeps_module_settings(
+        project_arg_factory) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    top_path = workspace_root / "Top"
+    (workspace_root / "Python Project").rename(top_path)
+    (top_path / "main.py").write_text("# top main", encoding="utf-8")
+
+    # Real nested Lean projects at different depths (must be excluded from Top)
+    nested_python = top_path / "NestedPython"
+    container.project_manager.create_new_project(nested_python, QCLanguage.Python)
+    (nested_python / "main.py").write_text("# nested py", encoding="utf-8")
+    (nested_python / "sub").mkdir()
+    (nested_python / "sub" / "helper.py").write_text("# nested py sub", encoding="utf-8")
+
+    nested_csharp = top_path / "NestedCSharp"
+    (workspace_root / "CSharp Project").rename(nested_csharp)
+
+    nested_linked = top_path / "sub" / "LinkedOnly"
+    nested_linked.mkdir(parents=True)
+    (nested_linked / "config.json").write_text('{"cloud-id": 99}', encoding="utf-8")
+    (nested_linked / "main.py").write_text("# linked only", encoding="utf-8")
+
+    # Ordinary module subdirectories with non-Lean config.json variants (must be uploaded & untouched)
+    non_lean_configs = {
+        "indicators": b'{"period": 30}',
+        "params_only": b'{"parameters": {"fast": "10"}}',
+        "with_local_id": b'{"period": 30, "local-id": 123456789}',
+        "bad_types": b'{"cloud-id": true, "algorithm-language": ["Python"]}',
+        "unknown_lang": b'{"algorithm-language": "Rust", "cloud-id": "123"}',
+        "empty_obj": b"{}",
+        "commented": b'{\n    // module settings\n    "period": 14\n}\n',
+        "malformed": b"{not valid json",
+        "array_cfg": b"[1, 2, 3]",
+        "binary_cfg": b"\xff\xfe\x00",
+    }
+    expected_files = {"main.py", "research.ipynb", "sub/shared.py", "indicators/sub/helper.py", "dir_cfg/helper.py"}
+    (top_path / "sub" / "shared.py").write_text("# shared", encoding="utf-8")
+    (top_path / "indicators" / "sub").mkdir(parents=True)
+    (top_path / "indicators" / "sub" / "helper.py").write_text("# indicator sub", encoding="utf-8")
+    # Real Lean project nested inside an ordinary-config directory must still be excluded
+    nested_in_indicators = top_path / "indicators" / "DeepProject"
+    container.project_manager.create_new_project(nested_in_indicators, QCLanguage.Python)
+    (nested_in_indicators / "main.py").write_text("# deep project", encoding="utf-8")
+
+    (top_path / "dir_cfg" / "config.json").mkdir(parents=True)
+    (top_path / "dir_cfg" / "helper.py").write_text("# dir cfg helper", encoding="utf-8")
+
+    for dir_name, raw_bytes in non_lean_configs.items():
+        subdir = top_path / dir_name
+        subdir.mkdir(parents=True, exist_ok=True)
+        (subdir / "config.json").write_bytes(raw_bytes)
+        (subdir / "helper.py").write_text(f"# {dir_name}", encoding="utf-8")
+        expected_files.add(f"{dir_name}/helper.py")
+
+    os.chdir(top_path)
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    assert push_manager.push_projects([project_arg_factory(top_path)])
+
+    top_id = container.project_config_manager.get_project_config(top_path).get("cloud-id")
+    assert projects_by_id[top_id].name == "Top"
+    assert set(uploaded_files[top_id]) == expected_files
+    assert uploaded_files[top_id]["indicators/helper.py"] == "# indicators"
+
+    for dir_name, raw_bytes in non_lean_configs.items():
+        config_file = top_path / dir_name / "config.json"
+        assert config_file.is_file()
+        assert config_file.read_bytes() == raw_bytes
+    assert (top_path / "dir_cfg" / "config.json").is_dir()
+
+
+@pytest.mark.parametrize("push_from_subfolder", [False, True])
+def test_push_projects_from_other_working_directories_retains_existing_file_sets(push_from_subfolder: bool) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    strategy_path = workspace_root / "Folder" / "Strategy"
+    strategy_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(strategy_path)
+    (strategy_path / "indicators").mkdir()
+    module_config = strategy_path / "indicators" / "config.json"
+    module_config.write_text('{"period": 30}', encoding="utf-8")
+    (strategy_path / "indicators" / "trend_helper.py").write_text("# helper", encoding="utf-8")
+    nested_path = strategy_path / "Nested"
+    container.project_manager.create_new_project(nested_path, QCLanguage.Python)
+    (nested_path / "main.py").write_text("# nested", encoding="utf-8")
+
+    if push_from_subfolder:
+        os.chdir(strategy_path.parent)
+
+    api_client, _, uploaded_files = _create_stateful_cloud_api()
+    assert _create_push_manager(api_client, container.project_manager).push_projects([strategy_path])
+
+    cloud_id = container.project_config_manager.get_project_config(strategy_path).get("cloud-id")
+    assert set(uploaded_files[cloud_id]) == {
+        "main.py",
+        "research.ipynb",
+        "indicators/trend_helper.py",
+        "Nested/main.py",
+    }
+    assert module_config.read_text(encoding="utf-8") == '{"period": 30}'
+
 

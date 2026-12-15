@@ -145,9 +145,7 @@ class ProjectManager:
                         obj.name.startswith(".") or
                         # ignore python virtual environments
                         (obj / "pyvenv.cfg").is_file() or
-                        (obj / "conda-meta").is_dir() or
-                        # ignore nested Lean projects
-                        (obj / PROJECT_CONFIG_FILE_NAME).is_file()
+                        (obj / "conda-meta").is_dir()
                     ):
                     continue
 
