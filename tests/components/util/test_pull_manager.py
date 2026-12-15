@@ -556,6 +556,7 @@ def test_pull_files_skips_invalid_paths_and_pulls_valid_nested_files(invalid_nam
 @pytest.mark.parametrize("drive_name", [
     "C:/escaped.py",
     "C:escaped.py",
+    "D:escaped.py",
 ])
 def test_pull_files_skips_drive_qualified_paths_on_windows(drive_name: str) -> None:
     create_fake_lean_cli_directory()
@@ -578,6 +579,7 @@ def test_pull_files_skips_drive_qualified_paths_on_windows(drive_name: str) -> N
 
     project_path = Path.cwd() / project_name
     assert (project_path / "main.py").read_text(encoding="utf-8") == "# main\n"
+    assert not (project_path / "escaped.py").exists()
     pull_manager._logger.warn.assert_called_once()
     assert drive_name in pull_manager._logger.warn.call_args[0][0]
 

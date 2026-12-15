@@ -232,7 +232,7 @@ class PullManager:
                 continue
 
             local_file_path: Optional[Path] = None
-            if "\\" not in cloud_file.name and "\x00" not in cloud_file.name:
+            if "\\" not in cloud_file.name and "\x00" not in cloud_file.name and not Path(cloud_file.name).anchor:
                 try:
                     candidate = (resolved_project_path / cloud_file.name).resolve()
                     if candidate != resolved_project_path and candidate.is_relative_to(resolved_project_path):
