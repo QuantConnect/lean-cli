@@ -12,12 +12,13 @@
 # limitations under the License.
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 from unittest import mock
 
 import certifi
 import pytest
 from pyfakefs.fake_filesystem import FakeFilesystem
+from pyfakefs.fake_pathlib import FakePathlibModule
 from responses import RequestsMock
 
 from lean.constants import DEFAULT_LEAN_DOTNET_FRAMEWORK
@@ -39,6 +40,12 @@ def _patched_lean_library_reference_init(self, **kwargs):
     _original_lean_library_reference_init(self, **kwargs)
 
 LeanLibraryReference.__init__ = _patched_lean_library_reference_init
+
+# pyfakefs 5.x replaces PurePath.parser with a fake module, so Python 3.13+'s
+# `self.parser is posixpath` check in PurePath._str_normcase falls through to `.lower()`
+# (pytest-dev/pyfakefs#1308), making fake PosixPath equality and hashing case-insensitive
+if hasattr(PurePath, "_str_normcase"):
+    FakePathlibModule.PurePosixPath._str_normcase = property(str)
 
 
 def initialize_container(docker_manager_to_use=None, lean_runner_to_use=None, api_client_to_use=None,
