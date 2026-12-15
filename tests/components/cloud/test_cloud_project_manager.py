@@ -430,3 +430,29 @@ def test_get_cloud_project_and_local_path_returns_no_directory_for_a_project_wit
     assert container.cloud_project_manager.get_cloud_project_and_local_path("20", push=False) == (cloud_project, None)
     if config_content is not None:
         assert config_path.read_text() == config_content
+
+
+def test_get_cloud_project_and_local_path_pushes_current_nested_project_directory() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    os.chdir(project_path)
+
+    cloud_project = create_api_project(20, "Folder/Strategy")
+
+    api_client = mock.Mock()
+    api_client.projects.create.return_value = cloud_project
+    api_client.projects.get.return_value = cloud_project
+
+    initialize_container(api_client_to_use=api_client)
+
+    assert container.cloud_project_manager.get_cloud_project_and_local_path(".", push=True) == \
+           (cloud_project, project_path)
+    assert project_path.is_dir()
+    assert not (project_path / "_").exists()
+    api_client.projects.create.assert_called_once_with("Folder/Strategy", cloud_project.language, "abc")
+    api_client.projects.update.assert_called_once()
+    assert api_client.projects.update.call_args.kwargs["name"] == "Folder/Strategy"

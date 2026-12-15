@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from pathlib import Path
 from unittest import mock
 from datetime import datetime
@@ -20,7 +21,7 @@ from click.testing import CliRunner
 
 from lean.commands import lean
 from lean.components.cloud.push_manager import PushManager
-from lean.models.api import ProjectEncryptionKey, QCFullFile
+from lean.models.api import ProjectEncryptionKey, QCFullFile, QCLanguage
 from lean.models.errors import RequestFailedError
 from tests.test_helpers import create_fake_lean_cli_directory, create_api_project
 from tests.conftest import initialize_container
@@ -924,3 +925,74 @@ def test_cloud_push_does_not_read_config_of_other_directories_when_searching_for
     new_copy_path = Path.cwd() / "Python Project 3"
     assert not copy_path.exists()
     assert (new_copy_path / "main.py").read_text(encoding="utf-8") == "# COPY"
+
+
+@pytest.mark.parametrize("command", [["cloud", "push"], ["cloud", "push", "--project", "."]])
+def test_cloud_push_from_inside_nested_project_directory_without_cloud_id(command: list) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    os.chdir(project_path)
+
+    cloud_project = create_api_project(42, "Folder/Strategy")
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
+    api_client.projects.update = mock.Mock()
+
+    init_container(api_client_to_use=api_client)
+
+    result = CliRunner().invoke(lean, command)
+
+    assert result.exit_code == 0
+    assert "Cannot push" not in result.output
+    assert project_path.is_dir()
+    assert not (project_path / "_").exists()
+    assert not (project_path / "Folder").exists()
+    assert container.project_config_manager.get_project_config(project_path).get("cloud-id") == 42
+
+    api_client.projects.create.assert_called_once_with("Folder/Strategy", QCLanguage.Python, "abc")
+    api_client.projects.update.assert_called_once()
+    args, kwargs = api_client.projects.update.call_args
+    assert args[0] == 42
+    assert kwargs["name"] == "Folder/Strategy"
+    assert {file["name"] for file in kwargs["files"]} == {"main.py", "research.ipynb"}
+
+
+@pytest.mark.parametrize("command", [["cloud", "push"], ["cloud", "push", "--project", "."]])
+@pytest.mark.parametrize("existing_cloud_name", ["Folder/Strategy", "Old Name"])
+def test_cloud_push_from_inside_nested_project_directory_with_cloud_id(command: list,
+                                                                       existing_cloud_name: str) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", 42)
+    os.chdir(project_path)
+
+    cloud_project = create_api_project(42, existing_cloud_name)
+    api_client = mock.Mock()
+    api_client.projects.get = mock.MagicMock(return_value=cloud_project)
+    api_client.projects.update = mock.Mock()
+
+    init_container(api_client_to_use=api_client)
+
+    result = CliRunner().invoke(lean, command)
+
+    assert result.exit_code == 0
+    assert "Cannot push" not in result.output
+    assert project_path.is_dir()
+    assert not (project_path / "_").exists()
+    assert not (project_path / "Folder").exists()
+
+    api_client.projects.create.assert_not_called()
+    api_client.projects.get.assert_called_once_with(42, "abc")
+    api_client.projects.update.assert_called_once()
+    args, kwargs = api_client.projects.update.call_args
+    assert args[0] == 42
+    assert kwargs["name"] == "Folder/Strategy"
+    assert {file["name"] for file in kwargs["files"]} == {"main.py", "research.ipynb"}

@@ -16,6 +16,7 @@ from functools import partial
 from typing import Any, List, Dict, Optional
 
 from lean.components.api.api_client import APIClient
+from lean.components.config.lean_config_manager import LeanConfigManager
 from lean.components.config.project_config_manager import ProjectConfigManager
 from lean.components.util.logger import Logger
 from lean.components.util.library_manager import LibraryManager
@@ -35,7 +36,8 @@ class PushManager:
                  project_manager: ProjectManager,
                  project_config_manager: ProjectConfigManager,
                  library_manager: LibraryManager,
-                 organization_manager: OrganizationManager) -> None:
+                 organization_manager: OrganizationManager,
+                 lean_config_manager: LeanConfigManager) -> None:
         """Creates a new PushManager instance.
 
         :param logger: the logger to use when printing messages
@@ -43,6 +45,8 @@ class PushManager:
         :param project_manager: the ProjectManager to use when looking for certain projects
         :param project_config_manager: the ProjectConfigManager instance to use
         :param library_manager: the LibraryManager to use when updating library references
+        :param organization_manager: the OrganizationManager instance to use
+        :param lean_config_manager: the LeanConfigManager to get the CLI root directory from
         """
         self._logger = logger
         self._api_client = api_client
@@ -50,6 +54,7 @@ class PushManager:
         self._project_config_manager = project_config_manager
         self._library_manager = library_manager
         self._organization_manager = organization_manager
+        self._lean_config_manager = lean_config_manager
         self._cloud_projects = []
         # Where each pushed project is after its push, which renames directories whose name is not valid locally or in the cloud
         self.pushed_project_paths: Dict[Path, Path] = {}
@@ -86,8 +91,14 @@ class PushManager:
             # Check if it's an associated library to push, we don't encrypt those.
             encryption_action_value = encryption_action if path not in associated_libraries_to_push else None
             encryption_key_value = encryption_key if path not in associated_libraries_to_push else None
-            relative_path = path.relative_to(Path.cwd())
+            is_current_directory = path.resolve() == Path.cwd().resolve()
+            if is_current_directory:
+                relative_path = Path(".")
+            else:
+                relative_path = path.relative_to(Path.cwd())
             try:
+                if is_current_directory:
+                    relative_path = self._get_project_relative_path(path)
                 self._logger.info(f"[{index}/{len(all_projects_to_push)}] Pushing '{relative_path}'")
                 self.pushed_project_paths[path] = self._push_project(path, organization_id, encryption_action_value,
                                                                      encryption_key_value, force=force)
@@ -127,6 +138,22 @@ class PushManager:
 
         return local_libraries_cloud_ids
 
+    def _get_project_relative_path(self, project_path: Path) -> Path:
+        """Returns the path of a project relative to the working directory, or the CLI root when it is the working directory.
+
+        :param project_path: the path to the local project directory
+        :return: the relative path of the project
+        """
+        resolved_project_path = project_path.resolve()
+        if resolved_project_path != Path.cwd().resolve():
+            return project_path.relative_to(Path.cwd())
+
+        cli_root_dir = self._lean_config_manager.get_cli_root_directory().resolve()
+        relative_path = resolved_project_path.relative_to(cli_root_dir)
+        if relative_path == Path("."):
+            raise RuntimeError("the project directory cannot be the Lean CLI root directory")
+        return relative_path
+
     def _push_project(self, project_path: Path, organization_id: str, encryption_action: Optional[ActionType], encryption_key: Optional[Path], force: Optional[bool], suggested_rename_path: Path = None) -> Path:
         """Pushes a single local project to the cloud.
 
@@ -138,11 +165,8 @@ class PushManager:
         :return: the path of the pushed project, which differs from project_path when the push renamed it
         """
 
-        project_name = project_path.relative_to(Path.cwd()).as_posix()
-
-        potential_new_name = project_name
-        if suggested_rename_path and suggested_rename_path != project_path:
-            potential_new_name = suggested_rename_path.relative_to(Path.cwd()).as_posix()
+        is_current_directory = project_path.resolve() == Path.cwd().resolve()
+        project_name = self._get_project_relative_path(project_path).as_posix()
 
         project_config = self._project_config_manager.get_project_config(project_path)
         cloud_id = project_config.get("cloud-id")
@@ -157,13 +181,19 @@ class PushManager:
                                "Push it with --encrypt --key to keep the cloud project encrypted, or --decrypt --key to decrypt it")
 
         # check if project name is valid or if rename is required
-        if cloud_id is not None:
-            expected_correct_project_path = self._project_manager.get_local_project_path(potential_new_name, cloud_id,
-                                                                                         source_path=project_path)
-        else:
-            local_id = self._project_config_manager.get_local_id(project_path)
-            expected_correct_project_path = self._project_manager.get_local_project_path(potential_new_name, None, local_id,
-                                                                                         source_path=project_path)
+        expected_correct_project_path = project_path
+        if not is_current_directory:
+            potential_new_name = project_name
+            if suggested_rename_path and suggested_rename_path != project_path:
+                potential_new_name = suggested_rename_path.relative_to(Path.cwd()).as_posix()
+
+            if cloud_id is not None:
+                expected_correct_project_path = self._project_manager.get_local_project_path(potential_new_name, cloud_id,
+                                                                                             source_path=project_path)
+            else:
+                local_id = self._project_config_manager.get_local_id(project_path)
+                expected_correct_project_path = self._project_manager.get_local_project_path(potential_new_name, None, local_id,
+                                                                                             source_path=project_path)
         if expected_correct_project_path != project_path:
             # rename project
             valid_project_name = expected_correct_project_path.relative_to(Path.cwd()).as_posix()
@@ -196,9 +226,11 @@ class PushManager:
             project_config.set("organization-id", cloud_project.organizationId)
 
             if cloud_project.name != project_name:
-                # cloud project name was changed. Repeat steps to validate the new name locally.
                 self._logger.info(f"Received new name '{cloud_project.name}' for project '{project_name}' from QuantConnect.com")
-                return self._push_project(project_path, organization_id, encryption_action, encryption_key, force, Path.cwd() / cloud_project.name)
+                if not is_current_directory:
+                    # cloud project name was changed. Repeat steps to validate the new name locally.
+                    return self._push_project(project_path, organization_id, encryption_action, encryption_key, force, Path.cwd() / cloud_project.name)
+                project_name = cloud_project.name
 
             self._cloud_projects.append(cloud_project)
             organization_message_part = f" in organization '{organization_id}'" if organization_id is not None else ""
@@ -211,7 +243,7 @@ class PushManager:
             encryption_key = local_encryption_key
             encryption_action = ActionType.ENCRYPT if local_encryption_state else ActionType.DECRYPT
         # Finalize pushing by updating locally modified metadata, files and libraries
-        self._push_metadata(project_path, cloud_project, encryption_action, encryption_key, force)
+        self._push_metadata(project_path, project_name, cloud_project, encryption_action, encryption_key, force)
         return project_path
 
     def _get_files(self, project: Path, encryption_action: Optional[ActionType], encryption_key: Optional[Path]) -> List[Dict[str, str]]:
@@ -242,12 +274,13 @@ class PushManager:
 
         return files
 
-    def _push_metadata(self, project: Path, cloud_project: QCProject, encryption_action: Optional[ActionType], encryption_key: Optional[Path], force: Optional[bool]) -> None:
+    def _push_metadata(self, project: Path, project_name: str, cloud_project: QCProject, encryption_action: Optional[ActionType], encryption_key: Optional[Path], force: Optional[bool]) -> None:
         """Pushes local project description and parameters to the cloud.
 
         Does nothing if the cloud is already up-to-date.
 
         :param project: the local project to push the parameters of
+        :param project_name: the cloud name of the project
         :param cloud_project: the cloud project to push the parameters to
         """
         project_config = self._project_config_manager.get_project_config(project)
@@ -267,12 +300,10 @@ class PushManager:
 
         update_args = {}
 
-        expected_correct_project_name = project.relative_to(Path.cwd()).as_posix()
-
         # update project name in cloud in case it was incorrect and renamed locally otherwise update the same name
-        update_args["name"] = expected_correct_project_name
-        if cloud_project.name != expected_correct_project_name:
-            self._logger.info(f"Renaming project in cloud from '{cloud_project.name}' to '{expected_correct_project_name}'")
+        update_args["name"] = project_name
+        if cloud_project.name != project_name:
+            self._logger.info(f"Renaming project in cloud from '{cloud_project.name}' to '{project_name}'")
 
         if local_description != cloud_description:
             update_args["description"] = local_description

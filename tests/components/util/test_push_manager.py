@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -38,7 +39,7 @@ def _create_push_manager(api_client: mock.Mock, project_manager: mock.Mock,
         organization_manager = _create_organization_manager()
 
     return PushManager(logger, api_client, project_manager, container.project_config_manager, container.library_manager,
-                       organization_manager)
+                       organization_manager, container.lean_config_manager)
 
 
 def _get_base_cloud_projects() -> List[QCProject]:
@@ -799,3 +800,121 @@ def test_push_project_adds_csproj_reference_to_csharp_library_renamed_by_the_pus
     update_calls = api_client.projects.update.call_args_list
     assert [args[0] for args, _ in update_calls] == [library_id, project_id]
     assert update_calls[1].kwargs["libraries"] == [library_id]
+
+
+def test_push_projects_from_inside_project_keeps_cloud_assigned_name_without_moving_directory() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    os.chdir(project_path)
+
+    cloud_project = create_api_project(100, "Folder/Strategy 2")
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
+    api_client.projects.update = mock.Mock()
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    assert push_manager.push_projects([project_path])
+
+    assert project_path.is_dir()
+    assert not (workspace_root / "Folder" / "Strategy 2").exists()
+    assert not (project_path / "Folder").exists()
+    assert push_manager.pushed_project_paths[project_path] == project_path
+    api_client.projects.create.assert_called_once_with("Folder/Strategy", QCLanguage.Python, "abc")
+    api_client.projects.get.assert_not_called()
+    api_client.projects.update.assert_called_once()
+    assert api_client.projects.update.call_args.kwargs["name"] == "Folder/Strategy 2"
+
+
+def test_push_projects_rejects_pushing_cli_root_directory_as_project() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    (workspace_root / "config.json").write_text('{"algorithm-language": "Python", "parameters": {}}', encoding="utf-8")
+
+    api_client = mock.Mock()
+    push_manager = _create_push_manager(api_client, container.project_manager)
+
+    assert not push_manager.push_projects([workspace_root])
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_not_called()
+    push_manager._logger.warn.assert_called_once()
+    assert "Lean CLI root directory" in push_manager._logger.warn.call_args.args[0]
+
+
+def test_push_projects_from_workspace_subfolder_still_names_projects_relative_to_cwd() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    subfolder = workspace_root / "Folder"
+    project_path = subfolder / "Strategy"
+    subfolder.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    os.chdir(subfolder)
+
+    cloud_project = create_api_project(100, "Strategy")
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
+    api_client.projects.update = mock.Mock()
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    assert push_manager.push_projects([project_path])
+
+    api_client.projects.create.assert_called_once_with("Strategy", QCLanguage.Python, "abc")
+    assert api_client.projects.update.call_args.kwargs["name"] == "Strategy"
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")
+def test_push_projects_from_inside_project_with_unsupported_name_does_not_move_directory() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy:"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    os.chdir(project_path)
+
+    cloud_project = create_api_project(100, "Folder/Strategy")
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
+    api_client.projects.update = mock.Mock()
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    assert push_manager.push_projects([project_path])
+
+    assert project_path.is_dir()
+    assert not (workspace_root / "Folder" / "Strategy").exists()
+    api_client.projects.create.assert_called_once_with("Folder/Strategy:", QCLanguage.Python, "abc")
+    api_client.projects.update.assert_called_once()
+    assert api_client.projects.update.call_args.kwargs["name"] == "Folder/Strategy"
+
+
+def test_push_projects_from_inside_project_with_nested_project_pushes_both() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    nested_project_path = project_path / "Nested"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    (workspace_root / "CSharp Project").rename(nested_project_path)
+    os.chdir(project_path)
+
+    cloud_projects = {
+        "Folder/Strategy": create_api_project(100, "Folder/Strategy"),
+        "Nested": create_api_project(101, "Nested")
+    }
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=lambda name, *args: cloud_projects[name])
+    api_client.projects.update = mock.Mock()
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    assert push_manager.push_projects([project_path, nested_project_path])
+
+    assert project_path.is_dir()
+    assert nested_project_path.is_dir()
+    assert [call.args[0] for call in api_client.projects.create.call_args_list] == ["Folder/Strategy", "Nested"]
+    assert [call.kwargs["name"] for call in api_client.projects.update.call_args_list] == ["Folder/Strategy", "Nested"]
