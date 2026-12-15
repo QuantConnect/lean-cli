@@ -234,10 +234,15 @@ class PullManager:
             local_file_path: Optional[Path] = None
             if "\\" not in cloud_file.name and "\x00" not in cloud_file.name and not Path(cloud_file.name).anchor:
                 try:
-                    candidate = (resolved_project_path / cloud_file.name).resolve()
-                    if candidate != resolved_project_path and candidate.is_relative_to(resolved_project_path):
-                        local_file_path = candidate
-                except (OSError, ValueError):
+                    candidate = resolved_project_path / cloud_file.name
+                    resolved_candidate = candidate.resolve()
+                    resolved_parent = candidate.parent.resolve()
+                    if (resolved_candidate != resolved_project_path
+                            and resolved_candidate.is_relative_to(resolved_project_path)
+                            and resolved_parent.is_relative_to(resolved_project_path)
+                            and candidate.name not in ("", ".", "..")):
+                        local_file_path = resolved_parent / candidate.name
+                except (OSError, ValueError, RuntimeError):
                     pass
 
             if local_file_path is None:

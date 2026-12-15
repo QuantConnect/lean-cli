@@ -620,3 +620,37 @@ def test_pull_files_skips_symlink_escapes() -> None:
     assert (project_path / "main.py").read_text(encoding="utf-8") == "# safe\n"
     assert pull_manager._logger.warn.call_count == 2
 
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Creating symlinks requires elevated privileges on Windows")
+def test_pull_files_replaces_in_project_symlink_without_overwriting_target() -> None:
+    create_fake_lean_cli_directory()
+
+    project_name = "Pull In-Project Symlink"
+    project_path = Path.cwd() / project_name
+    project_path.mkdir()
+
+    base_file = project_path / "base.py"
+    base_file.write_text("VALUE = 1\n", encoding="utf-8")
+    custom_file = project_path / "custom.py"
+    os.symlink(base_file, custom_file)
+
+    cloud_project = create_api_project(2004, project_name)
+    now = datetime.now()
+    cloud_files = [
+        QCFullFile(name="base.py", content="VALUE = 1\n", modified=now, isLibrary=False),
+        QCFullFile(name="custom.py", content="VALUE = 2\n", modified=now, isLibrary=False),
+    ]
+
+    api_client = mock.Mock()
+    api_client.files.get_all = mock.MagicMock(return_value=cloud_files)
+    api_client.lean.environments = mock.MagicMock(return_value=create_lean_environments())
+
+    pull_manager = _create_pull_manager(api_client, container.project_config_manager)
+    pull_manager.pull_projects([cloud_project], [cloud_project])
+
+    assert base_file.read_text(encoding="utf-8") == "VALUE = 1\n"
+    assert custom_file.read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert not custom_file.is_symlink()
+    pull_manager._logger.warn.assert_not_called()
+
+
