@@ -1228,6 +1228,96 @@ def test_push_projects_from_inside_project_disambiguates_collision_with_assigned
     assert uploaded_files[inner_id]["main.py"] == "# inner v2"
 
 
+@pytest.mark.parametrize("inner_name", ["Twin", "twin"])
+def test_push_projects_from_inside_project_keeps_child_name_when_parent_gets_assigned_name(inner_name: str) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / inner_name
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(inner_path)
+
+    # Pre-occupy the fallback Twin/<inner_name> with an unrelated cloud project
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([
+        create_api_project(10, f"Twin/{inner_name}")
+    ])
+    os.chdir(outer_path)
+
+    # Push only the child from inside outer Twin so the child owns <inner_name>
+    assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path])
+    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
+    assert projects_by_id[inner_id].name == inner_name
+
+    # Edit both and run a batch push with outer Twin still unlinked
+    (outer_path / "main.py").write_text("# outer v1", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner v1", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path, outer_path])
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert len({10, outer_id, inner_id}) == 3
+    assert projects_by_id[outer_id].name == "Twin 1"
+    assert projects_by_id[inner_id].name == inner_name
+    assert projects_by_id[10].name == f"Twin/{inner_name}"
+    assert uploaded_files[outer_id]["main.py"] == "# outer v1"
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner v1"
+
+    # A repeat batch push continues updating both projects without renaming the child
+    (outer_path / "main.py").write_text("# outer v2", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner v2", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path, outer_path])
+
+    assert projects_by_id[outer_id].name == "Twin 1"
+    assert projects_by_id[inner_id].name == inner_name
+    assert uploaded_files[outer_id]["main.py"] == "# outer v2"
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner v2"
+
+
+def test_push_projects_from_inside_project_reserves_only_actual_cloud_name_when_parent_update_fails() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin"
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(inner_path)
+
+    # Case 1: parent fails to rename from "OldName" to "Twin" because child already owns "Twin"
+    container.project_config_manager.get_project_config(outer_path).set("cloud-id", 20)
+    container.project_config_manager.get_project_config(inner_path).set("cloud-id", 21)
+    (inner_path / "Main.cs").write_text("// child kept Twin", encoding="utf-8")
+    os.chdir(outer_path)
+
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([
+        create_api_project(10, "Twin/Twin"),
+        create_api_project(20, "OldName"),
+        create_api_project(21, "Twin"),
+    ])
+    assert not _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
+    assert projects_by_id[20].name == "OldName"
+    assert projects_by_id[21].name == "Twin"
+    assert uploaded_files[21]["Main.cs"] == "// child kept Twin"
+
+    # Case 2: parent already owns "Twin" and fails to update; child still disambiguates to "Twin/Twin"
+    projects_by_id.pop(10)
+    projects_by_id[20].name = "Twin"
+    projects_by_id[21].name = "Twin/Twin"
+    (inner_path / "Main.cs").write_text("// child kept Twin/Twin", encoding="utf-8")
+    real_update = api_client.projects.update.side_effect
+
+    def fail_parent_update(project_id: int, **kwargs) -> None:
+        if project_id == 20:
+            raise RuntimeError("Transient lock error")
+        real_update(project_id, **kwargs)
+
+    api_client.projects.update.side_effect = fail_parent_update
+
+    assert not _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
+    assert projects_by_id[20].name == "Twin"
+    assert projects_by_id[21].name == "Twin/Twin"
+    assert uploaded_files[21]["Main.cs"] == "// child kept Twin/Twin"
+
+
 def test_push_projects_disambiguated_child_with_cloud_assigned_name_does_not_move_and_repeats() -> None:
     create_fake_lean_cli_directory()
 

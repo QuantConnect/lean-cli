@@ -98,17 +98,6 @@ class PushManager:
                 key=lambda p: (len(p.resolve().parts), p.resolve().as_posix())
             )
             used_names = set()
-            try:
-                cwd_local_name = self._get_project_relative_path(cwd, use_cli_root=True).as_posix()
-                used_names.add(cwd_local_name.casefold())
-                cwd_assigned_name = self._get_assigned_cloud_name(
-                    self._project_config_manager.get_project_config(cwd),
-                    cwd_local_name
-                )
-                if cwd_assigned_name is not None:
-                    used_names.add(cwd_assigned_name.casefold())
-            except Exception:
-                pass
 
         for index, path in enumerate(all_projects_to_push, start=1):
 
@@ -301,18 +290,22 @@ class PushManager:
             organization_message_part = f" in organization '{organization_id}'" if organization_id is not None else ""
             self._logger.info(f"Successfully created cloud project '{cloud_project.name}'{organization_message_part}")
 
-        if used_names is not None:
-            used_names.add(local_name.casefold())
-            used_names.add(project_name.casefold())
-
         # Handle mismatch cases
         from lean.components.util.encryption_helper import validate_key_and_encryption_state_for_cloud_project
-        validate_key_and_encryption_state_for_cloud_project(cloud_project, local_encryption_state, encryption_key, local_encryption_key, self._logger)
-        if local_encryption_state == True and encryption_key is None and local_encryption_key is not None:
-            encryption_key = local_encryption_key
-            encryption_action = ActionType.ENCRYPT if local_encryption_state else ActionType.DECRYPT
-        # Finalize pushing by updating locally modified metadata, files and libraries
-        self._push_metadata(project_path, project_name, cloud_project, encryption_action, encryption_key, force)
+        try:
+            validate_key_and_encryption_state_for_cloud_project(cloud_project, local_encryption_state, encryption_key, local_encryption_key, self._logger)
+            if local_encryption_state == True and encryption_key is None and local_encryption_key is not None:
+                encryption_key = local_encryption_key
+                encryption_action = ActionType.ENCRYPT if local_encryption_state else ActionType.DECRYPT
+            # Finalize pushing by updating locally modified metadata, files and libraries
+            self._push_metadata(project_path, project_name, cloud_project, encryption_action, encryption_key, force)
+        except Exception:
+            if used_names is not None:
+                used_names.add(cloud_project.name.casefold())
+            raise
+
+        if used_names is not None:
+            used_names.add(project_name.casefold())
 
         if project_name == local_name and project_config.has(CLOUD_ASSIGNED_NAME_KEY):
             self._project_config_manager.get_project_config(project_path).delete(CLOUD_ASSIGNED_NAME_KEY)

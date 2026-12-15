@@ -1216,3 +1216,69 @@ def test_cloud_push_current_directory_excludes_nested_project_files_and_keeps_su
     assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
 
 
+def test_cloud_push_from_inside_project_keeps_existing_child_name_when_parent_gets_assigned_name() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin"
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(inner_path)
+
+    projects_by_id = {10: create_api_project(10, "Twin/Twin")}
+    uploaded_files = {}
+    next_id = 100
+
+    def create_project(name, language, org_id):
+        nonlocal next_id
+        assigned = name
+        suffix = 1
+        while any(p.name.casefold() == assigned.casefold() for p in projects_by_id.values()):
+            assigned = f"{name} {suffix}"
+            suffix += 1
+        project = create_api_project(next_id, assigned)
+        project.language = language
+        projects_by_id[next_id] = project
+        next_id += 1
+        return project
+
+    def update_project(project_id, **kwargs):
+        project = projects_by_id[project_id]
+        new_name = kwargs.get("name")
+        if new_name is not None and new_name != project.name:
+            if any(p.projectId != project_id and p.name.casefold() == new_name.casefold()
+                   for p in projects_by_id.values()):
+                raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
+            project.name = new_name
+        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=create_project)
+    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
+    api_client.projects.update = mock.MagicMock(side_effect=update_project)
+
+    # Push only the child from inside outer Twin so the child owns "Twin"
+    os.chdir(outer_path)
+    init_container(api_client_to_use=api_client)
+    first_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Twin"])
+    assert first_result.exit_code == 0
+    assert "Cannot push" not in first_result.output
+    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
+    assert projects_by_id[inner_id].name == "Twin"
+
+    # Edit both and run bare `lean cloud push` with outer Twin still unlinked
+    (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner edit", encoding="utf-8")
+    init_container(api_client_to_use=api_client)
+    second_result = CliRunner().invoke(lean, ["cloud", "push"])
+    assert second_result.exit_code == 0
+    assert "Cannot push" not in second_result.output
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert projects_by_id[outer_id].name == "Twin 1"
+    assert projects_by_id[inner_id].name == "Twin"
+    assert projects_by_id[10].name == "Twin/Twin"
+    assert uploaded_files[outer_id]["main.py"] == "# outer edit"
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+
+
