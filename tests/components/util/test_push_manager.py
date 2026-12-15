@@ -901,6 +901,10 @@ def test_push_projects_from_inside_project_with_nested_project_pushes_both() -> 
     project_path.parent.mkdir()
     (workspace_root / "Python Project").rename(project_path)
     (workspace_root / "CSharp Project").rename(nested_project_path)
+    (project_path / "utils").mkdir()
+    (project_path / "utils" / "helper.py").write_text("# parent helper", encoding="utf-8")
+    (project_path / "main.py").write_text("# parent main", encoding="utf-8")
+    (nested_project_path / "Main.cs").write_text("// child main", encoding="utf-8")
     os.chdir(project_path)
 
     cloud_projects = {
@@ -918,3 +922,351 @@ def test_push_projects_from_inside_project_with_nested_project_pushes_both() -> 
     assert nested_project_path.is_dir()
     assert [call.args[0] for call in api_client.projects.create.call_args_list] == ["Folder/Strategy", "Nested"]
     assert [call.kwargs["name"] for call in api_client.projects.update.call_args_list] == ["Folder/Strategy", "Nested"]
+
+    files_by_id = {
+        call.args[0]: {file["name"]: file["content"] for file in call.kwargs["files"]}
+        for call in api_client.projects.update.call_args_list
+    }
+    assert set(files_by_id[100]) == {"main.py", "research.ipynb", "utils/helper.py"}
+    assert files_by_id[100]["main.py"] == "# parent main"
+    assert files_by_id[100]["utils/helper.py"] == "# parent helper"
+    assert set(files_by_id[101]) == {"Main.cs", "Research.ipynb"}
+    assert files_by_id[101]["Main.cs"] == "// child main"
+
+
+def _create_stateful_cloud_api(initial_projects: Optional[List[QCProject]] = None) -> tuple:
+    projects_by_id = {project.projectId: project for project in (initial_projects or [])}
+    uploaded_files = {}
+    next_id = max(projects_by_id, default=99) + 1
+
+    def create_project(name: str, language: QCLanguage, organization_id: Optional[str]) -> QCProject:
+        nonlocal next_id
+        normalized = name.replace(".", "").replace(":", "")
+        assigned_name = normalized
+        suffix = 1
+        existing_names = {p.name for p in projects_by_id.values()}
+        while assigned_name in existing_names:
+            assigned_name = f"{normalized} {suffix}"
+            suffix += 1
+        project = create_api_project(next_id, assigned_name)
+        project.language = language
+        projects_by_id[next_id] = project
+        next_id += 1
+        return project
+
+    def get_project(project_id: int, organization_id: Optional[str]) -> QCProject:
+        return projects_by_id[project_id]
+
+    def update_project(project_id: int, **kwargs) -> None:
+        project = projects_by_id[project_id]
+        new_name = kwargs.get("name")
+        if new_name is not None and new_name != project.name:
+            if "." in new_name or ":" in new_name:
+                raise RequestFailedError(mock.Mock(status_code=400),
+                                         f"Project name contains unsupported special character")
+            if any(p.projectId != project_id and p.name == new_name for p in projects_by_id.values()):
+                raise RequestFailedError(mock.Mock(status_code=400),
+                                         f"Given name already exist in your organization. Received: '{new_name}'")
+            project.name = new_name
+        if "files" in kwargs:
+            uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=create_project)
+    api_client.projects.get = mock.MagicMock(side_effect=get_project)
+    api_client.projects.update = mock.MagicMock(side_effect=update_project)
+    return api_client, projects_by_id, uploaded_files
+
+
+@pytest.mark.parametrize("local_rel,expected_cloud_name,renamed_rel,occupied_names", [
+    ("Folder/Strategy", "Folder/Strategy 1", "Folder/StrategyRenamed", ["Folder/Strategy"]),
+    ("Folder/Strategy.v2", "Folder/Strategyv2", "Folder/StrategyV3", []),
+])
+def test_push_projects_from_inside_project_retains_assigned_name_across_invocations_and_honors_local_rename(
+        local_rel: str, expected_cloud_name: str, renamed_rel: str, occupied_names: List[str]) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / local_rel
+    project_path.parent.mkdir(parents=True, exist_ok=True)
+    (workspace_root / "Python Project").rename(project_path)
+    (project_path / "main.py").write_text("# v1", encoding="utf-8")
+    os.chdir(project_path)
+
+    initial_projects = [create_api_project(10 + idx, name) for idx, name in enumerate(occupied_names)]
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api(initial_projects)
+
+    # First invocation creates the project and accepts the cloud-assigned name
+    first_push_manager = _create_push_manager(api_client, container.project_manager)
+    assert first_push_manager.push_projects([project_path])
+
+    cloud_id = container.project_config_manager.get_project_config(project_path).get("cloud-id")
+    assert projects_by_id[cloud_id].name == expected_cloud_name
+    assert uploaded_files[cloud_id]["main.py"] == "# v1"
+    assert project_path.is_dir()
+
+    # Second separate invocation from the unchanged directory sends the edit to the same ID
+    (project_path / "main.py").write_text("# v2", encoding="utf-8")
+    second_push_manager = _create_push_manager(api_client, container.project_manager)
+    assert second_push_manager.push_projects([project_path])
+
+    assert projects_by_id[cloud_id].name == expected_cloud_name
+    assert uploaded_files[cloud_id]["main.py"] == "# v2"
+    assert api_client.projects.create.call_count == 1
+    assert project_path.is_dir()
+
+    # A real local rename renames the cloud project and clears the saved assigned-name record
+    renamed_path = workspace_root / renamed_rel
+    os.chdir(workspace_root)
+    project_path.rename(renamed_path)
+    (renamed_path / "main.py").write_text("# v3", encoding="utf-8")
+    os.chdir(renamed_path)
+
+    third_push_manager = _create_push_manager(api_client, container.project_manager)
+    assert third_push_manager.push_projects([renamed_path])
+
+    assert projects_by_id[cloud_id].name == renamed_rel
+    assert uploaded_files[cloud_id]["main.py"] == "# v3"
+    assert not container.project_config_manager.get_project_config(renamed_path).has("cloud-assigned-name")
+
+
+def test_push_projects_retains_assigned_name_after_failed_first_update_and_handles_cloud_ui_rename() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir(parents=True)
+    (workspace_root / "Python Project").rename(project_path)
+    os.chdir(project_path)
+
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([create_api_project(10, "Folder/Strategy")])
+    real_update = api_client.projects.update.side_effect
+    update_attempts = 0
+
+    def fail_first_update(project_id: int, **kwargs) -> None:
+        nonlocal update_attempts
+        update_attempts += 1
+        if update_attempts == 1:
+            raise RuntimeError("Transient failure")
+        real_update(project_id, **kwargs)
+
+    api_client.projects.update.side_effect = fail_first_update
+
+    # First push creates project ("Folder/Strategy 1") but fails on update
+    assert not _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    cloud_id = container.project_config_manager.get_project_config(project_path).get("cloud-id")
+    assert projects_by_id[cloud_id].name == "Folder/Strategy 1"
+
+    # Retry succeeds using the persisted assigned name
+    (project_path / "main.py").write_text("# retry", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    assert uploaded_files[cloud_id]["main.py"] == "# retry"
+
+    # Renaming in the cloud UI keeps the new cloud name and refreshes the persisted record
+    projects_by_id[cloud_id].name = "Folder/Custom Name"
+    (project_path / "main.py").write_text("# after web rename", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    assert projects_by_id[cloud_id].name == "Folder/Custom Name"
+    assert uploaded_files[cloud_id]["main.py"] == "# after web rename"
+    assert container.project_config_manager.get_project_config(project_path).get("cloud-assigned-name")["cloud-name"] == \
+           "Folder/Custom Name"
+
+    # Pushing from workspace root keeps the assigned name
+    os.chdir(workspace_root)
+    (project_path / "main.py").write_text("# from workspace root", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    assert projects_by_id[cloud_id].name == "Folder/Custom Name"
+    assert uploaded_files[cloud_id]["main.py"] == "# from workspace root"
+
+    # Renaming in cloud to match local clears the record
+    projects_by_id.pop(10)
+    projects_by_id[cloud_id].name = "Folder/Strategy"
+    assert _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    assert not container.project_config_manager.get_project_config(project_path).has("cloud-assigned-name")
+
+
+def test_push_projects_ignores_stale_assigned_name_when_cloud_id_changes_or_is_removed() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir(parents=True)
+    (workspace_root / "Python Project").rename(project_path)
+    config = container.project_config_manager.get_project_config(project_path)
+    config.set("cloud-id", 200)
+    config.set("cloud-assigned-name", {
+        "cloud-id": 100,
+        "local-name": "Folder/Strategy",
+        "cloud-name": "Folder/Strategy 1"
+    })
+    os.chdir(project_path)
+
+    api_client, projects_by_id, _ = _create_stateful_cloud_api([create_api_project(200, "Other Name")])
+    assert _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    assert projects_by_id[200].name == "Folder/Strategy"
+    assert not container.project_config_manager.get_project_config(project_path).has("cloud-assigned-name")
+
+    # Removing cloud-id creates a fresh project and clears any stale assigned-name record when the name matches
+    config = container.project_config_manager.get_project_config(project_path)
+    config.delete("cloud-id")
+    config.set("cloud-assigned-name", {
+        "cloud-id": 200,
+        "local-name": "Folder/Strategy",
+        "cloud-name": "Folder/Strategy 1"
+    })
+    projects_by_id.pop(200)
+    assert _create_push_manager(api_client, container.project_manager).push_projects([project_path])
+    new_id = container.project_config_manager.get_project_config(project_path).get("cloud-id")
+    assert projects_by_id[new_id].name == "Folder/Strategy"
+    assert not container.project_config_manager.get_project_config(project_path).has("cloud-assigned-name")
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+def test_push_projects_from_inside_project_disambiguates_colliding_nested_project(reverse_order: bool) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin"
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(inner_path)
+
+    # Push only Twin/Twin from workspace root first
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
+    assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path])
+    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
+    assert projects_by_id[inner_id].name == "Twin/Twin"
+
+    # Edit both and push from inside outer Twin
+    (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner edit", encoding="utf-8")
+    os.chdir(outer_path)
+
+    batch = [inner_path, outer_path] if reverse_order else [outer_path, inner_path]
+    assert _create_push_manager(api_client, container.project_manager).push_projects(batch)
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert outer_id != inner_id
+    assert outer_path.is_dir()
+    assert inner_path.is_dir()
+    assert not (inner_path / "Twin").exists()
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
+    assert uploaded_files[outer_id]["main.py"] == "# outer edit"
+    assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+
+
+def test_push_projects_from_inside_project_disambiguates_deep_and_chained_collisions() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    level1 = workspace_root / "Twin"
+    level2 = level1 / "Twin"
+    level3 = level2 / "Twin"
+    (workspace_root / "Python Project").rename(level1)
+    container.project_manager.create_new_project(level2, QCLanguage.Python)
+    (level2 / "main.py").write_text("# level 2", encoding="utf-8")
+    container.project_manager.create_new_project(level3, QCLanguage.Python)
+    (level3 / "main.py").write_text("# level 3", encoding="utf-8")
+    (level1 / "main.py").write_text("# level 1", encoding="utf-8")
+
+    os.chdir(level1)
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
+    assert _create_push_manager(api_client, container.project_manager).push_projects([level3, level2, level1])
+
+    id1 = container.project_config_manager.get_project_config(level1).get("cloud-id")
+    id2 = container.project_config_manager.get_project_config(level2).get("cloud-id")
+    id3 = container.project_config_manager.get_project_config(level3).get("cloud-id")
+    assert projects_by_id[id1].name == "Twin"
+    assert projects_by_id[id2].name == "Twin/Twin"
+    assert projects_by_id[id3].name == "Twin/Twin/Twin"
+    assert uploaded_files[id1]["main.py"] == "# level 1"
+    assert uploaded_files[id2]["main.py"] == "# level 2"
+    assert uploaded_files[id3]["main.py"] == "# level 3"
+
+
+def test_push_projects_from_inside_project_disambiguates_collision_with_assigned_cloud_name() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin 1"
+    (workspace_root / "Python Project").rename(outer_path)
+    container.project_manager.create_new_project(inner_path, QCLanguage.Python)
+    (outer_path / "main.py").write_text("# outer v1", encoding="utf-8")
+    (inner_path / "main.py").write_text("# inner v1", encoding="utf-8")
+
+    # Pre-occupy "Twin" so outer Twin gets cloud-assigned "Twin 1", colliding with inner's cwd-relative name "Twin 1"
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([create_api_project(10, "Twin")])
+    os.chdir(outer_path)
+
+    assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path, outer_path])
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
+    assert projects_by_id[outer_id].name == "Twin 1"
+    assert projects_by_id[inner_id].name == "Twin/Twin 1"
+
+    # Second invocation in reversed order still disambiguates using the persisted assigned name
+    (outer_path / "main.py").write_text("# outer v2", encoding="utf-8")
+    (inner_path / "main.py").write_text("# inner v2", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([inner_path, outer_path])
+
+    assert projects_by_id[outer_id].name == "Twin 1"
+    assert projects_by_id[inner_id].name == "Twin/Twin 1"
+    assert uploaded_files[outer_id]["main.py"] == "# outer v2"
+    assert uploaded_files[inner_id]["main.py"] == "# inner v2"
+
+
+def test_push_projects_disambiguated_child_with_cloud_assigned_name_does_not_move_and_repeats() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin"
+    (workspace_root / "Python Project").rename(outer_path)
+    container.project_manager.create_new_project(inner_path, QCLanguage.Python)
+    (inner_path / "main.py").write_text("# inner v1", encoding="utf-8")
+    os.chdir(outer_path)
+
+    # Pre-occupy "Twin/Twin" so disambiguated inner Twin/Twin gets "Twin/Twin 1"
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([create_api_project(10, "Twin/Twin")])
+
+    assert _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
+
+    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
+    assert inner_path.is_dir()
+    assert not (inner_path / "Twin 1").exists()
+    assert projects_by_id[inner_id].name == "Twin/Twin 1"
+
+    (inner_path / "main.py").write_text("# inner v2", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
+    assert projects_by_id[inner_id].name == "Twin/Twin 1"
+    assert uploaded_files[inner_id]["main.py"] == "# inner v2"
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")
+def test_push_projects_from_inside_project_disambiguates_child_sanitized_to_parent_name() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin:"
+    (workspace_root / "Python Project").rename(outer_path)
+    container.project_manager.create_new_project(inner_path, QCLanguage.Python)
+    (inner_path / "main.py").write_text("# inner", encoding="utf-8")
+    os.chdir(outer_path)
+
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
+    assert _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
+
+    renamed_inner = outer_path / "Twin"
+    assert renamed_inner.is_dir()
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    inner_id = container.project_config_manager.get_project_config(renamed_inner).get("cloud-id")
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert uploaded_files[inner_id]["main.py"] == "# inner"
+

@@ -996,3 +996,166 @@ def test_cloud_push_from_inside_nested_project_directory_with_cloud_id(command: 
     assert args[0] == 42
     assert kwargs["name"] == "Folder/Strategy"
     assert {file["name"] for file in kwargs["files"]} == {"main.py", "research.ipynb"}
+
+
+@pytest.mark.parametrize("command", [["cloud", "push"], ["cloud", "push", "--project", "."]])
+@pytest.mark.parametrize("local_rel,expected_cloud_name,existing_names", [
+    ("Folder/Strategy", "Folder/Strategy 1", ["Folder/Strategy"]),
+    ("Folder/Strategy.v2", "Folder/Strategyv2", []),
+])
+def test_cloud_push_from_inside_project_repeats_after_cloud_assigned_name(
+        command: list, local_rel: str, expected_cloud_name: str, existing_names: list) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / local_rel
+    project_path.parent.mkdir(parents=True, exist_ok=True)
+    (workspace_root / "Python Project").rename(project_path)
+    (project_path / "main.py").write_text("# first edit", encoding="utf-8")
+    os.chdir(project_path)
+
+    projects_by_id = {10 + i: create_api_project(10 + i, name) for i, name in enumerate(existing_names)}
+    uploaded_files = {}
+    next_id = 100
+
+    def create_project(name, language, org_id):
+        nonlocal next_id
+        normalized = name.replace(".", "")
+        assigned = normalized
+        suffix = 1
+        while any(p.name == assigned for p in projects_by_id.values()):
+            assigned = f"{normalized} {suffix}"
+            suffix += 1
+        project = create_api_project(next_id, assigned)
+        project.language = language
+        projects_by_id[next_id] = project
+        next_id += 1
+        return project
+
+    def update_project(project_id, **kwargs):
+        project = projects_by_id[project_id]
+        new_name = kwargs.get("name")
+        if new_name is not None and new_name != project.name:
+            if "." in new_name:
+                raise RequestFailedError(mock.Mock(status_code=400), "Unsupported special character")
+            if any(p.projectId != project_id and p.name == new_name for p in projects_by_id.values()):
+                raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
+            project.name = new_name
+        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=create_project)
+    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
+    api_client.projects.update = mock.MagicMock(side_effect=update_project)
+
+    init_container(api_client_to_use=api_client)
+    first_result = CliRunner().invoke(lean, command)
+    assert first_result.exit_code == 0
+    assert "Cannot push" not in first_result.output
+
+    cloud_id = container.project_config_manager.get_project_config(project_path).get("cloud-id")
+    assert projects_by_id[cloud_id].name == expected_cloud_name
+    assert uploaded_files[cloud_id]["main.py"] == "# first edit"
+
+    # Re-initialize container to simulate a brand-new CLI invocation
+    (project_path / "main.py").write_text("# second edit", encoding="utf-8")
+    init_container(api_client_to_use=api_client)
+    second_result = CliRunner().invoke(lean, command)
+    assert second_result.exit_code == 0
+    assert "Cannot push" not in second_result.output
+
+    assert projects_by_id[cloud_id].name == expected_cloud_name
+    assert uploaded_files[cloud_id]["main.py"] == "# second edit"
+    assert api_client.projects.create.call_count == 1
+    assert project_path.is_dir()
+
+
+def test_cloud_push_from_inside_project_with_colliding_nested_project() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin"
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(inner_path)
+
+    projects_by_id = {}
+    uploaded_files = {}
+    next_id = 100
+
+    def create_project(name, language, org_id):
+        nonlocal next_id
+        project = create_api_project(next_id, name)
+        project.language = language
+        projects_by_id[next_id] = project
+        next_id += 1
+        return project
+
+    def update_project(project_id, **kwargs):
+        project = projects_by_id[project_id]
+        new_name = kwargs.get("name")
+        if new_name is not None and new_name != project.name:
+            if any(p.projectId != project_id and p.name == new_name for p in projects_by_id.values()):
+                raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
+            project.name = new_name
+        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=create_project)
+    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
+    api_client.projects.update = mock.MagicMock(side_effect=update_project)
+
+    # First push only Twin/Twin from workspace root
+    init_container(api_client_to_use=api_client)
+    first_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Twin/Twin"])
+    assert first_result.exit_code == 0
+    assert "Cannot push" not in first_result.output
+    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
+    assert projects_by_id[inner_id].name == "Twin/Twin"
+
+    # Edit both and push from inside outer Twin
+    (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner edit", encoding="utf-8")
+    os.chdir(outer_path)
+    init_container(api_client_to_use=api_client)
+    second_result = CliRunner().invoke(lean, ["cloud", "push"])
+    assert second_result.exit_code == 0
+    assert "Cannot push" not in second_result.output
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[inner_id].name == "Twin/Twin"
+    assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
+    assert uploaded_files[outer_id]["main.py"] == "# outer edit"
+    assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+
+
+def test_cloud_push_current_directory_excludes_nested_project_files_and_keeps_subdirectories() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    top_path = workspace_root / "Top"
+    nested_path = top_path / "Nested"
+    (workspace_root / "Python Project").rename(top_path)
+    (workspace_root / "CSharp Project").rename(nested_path)
+    (top_path / "utils").mkdir()
+    (top_path / "utils" / "helper.py").write_text("# top helper", encoding="utf-8")
+    (nested_path / "Main.cs").write_text("// edited child", encoding="utf-8")
+    os.chdir(top_path)
+
+    cloud_project = create_api_project(50, "Top")
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
+    api_client.projects.update = mock.Mock()
+
+    init_container(api_client_to_use=api_client)
+    result = CliRunner().invoke(lean, ["cloud", "push", "--project", "."])
+
+    assert result.exit_code == 0
+    assert "Cannot push" not in result.output
+    api_client.projects.update.assert_called_once()
+    uploaded = {file["name"]: file["content"] for file in api_client.projects.update.call_args.kwargs["files"]}
+    assert set(uploaded) == {"main.py", "research.ipynb", "utils/helper.py"}
+    assert uploaded["utils/helper.py"] == "# top helper"
+

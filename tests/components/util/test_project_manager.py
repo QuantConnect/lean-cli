@@ -237,6 +237,37 @@ def test_get_source_files_ignores_conda_virtual_environment(directory: str) -> N
 
     assert files_to_sync == [main_file]
 
+
+def test_get_source_files_ignores_nested_lean_projects_and_keeps_ordinary_subdirectories() -> None:
+    project_path = Path.cwd() / "Top"
+    files = [
+        project_path / "config.json",
+        project_path / "main.py",
+        project_path / "utils" / "helper.py",
+        project_path / "sub" / "shared.py",
+        project_path / "Nested" / "config.json",
+        project_path / "Nested" / "main.py",
+        project_path / "Nested" / "research.ipynb",
+        project_path / "sub" / "DeepNested" / "config.json",
+        project_path / "sub" / "DeepNested" / "main.py",
+    ]
+    for file in files:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+
+    project_manager = _create_project_manager()
+
+    assert sorted(project_manager.get_source_files(project_path)) == sorted([
+        project_path / "main.py",
+        project_path / "utils" / "helper.py",
+        project_path / "sub" / "shared.py",
+    ])
+    assert sorted(project_manager.get_source_files(project_path / "Nested")) == sorted([
+        project_path / "Nested" / "main.py",
+        project_path / "Nested" / "research.ipynb",
+    ])
+
+
 def test_update_last_modified_time_updates_file_properties() -> None:
     local_file = Path.cwd() / "file.txt"
     local_file.touch()
