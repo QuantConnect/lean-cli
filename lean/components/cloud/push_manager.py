@@ -100,8 +100,9 @@ class PushManager:
                                f"locally with 'lean encrypt <library> --key' to keep it encrypted, or push it on its own "
                                f"with --decrypt --key to decrypt it")
 
-        # the cloud refuses to link an encrypted library to a project or library pushed without encryption, but only after
-        # it wrote their files, so nothing is pushed when one of them uses a library that this push sends encrypted
+        # the cloud refuses to link an encrypted library to a project or library pushed without encryption; earlier
+        # library pushes and project creation are separate operations, so waiting for a refused link can leave a
+        # partially pushed dependency tree
         def is_pushed_encrypted(path: Path) -> bool:
             if encryption_action is not None and encryption_key is not None and libraries_cloud_keys.get(path, '') is not None:
                 return encryption_action == ActionType.ENCRYPT
