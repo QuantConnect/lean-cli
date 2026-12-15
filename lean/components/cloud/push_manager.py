@@ -86,7 +86,7 @@ class PushManager:
         # command encrypts with is pushed with that key, and for any other nothing is pushed, because the projects that
         # use the library can't always be pushed without it
         command_key_hash = None
-        if encryption_action == ActionType.ENCRYPT and encryption_key is not None:
+        if associated_libraries_to_push and encryption_action == ActionType.ENCRYPT and encryption_key is not None:
             from lean.components.util.encryption_helper import get_project_key_hash
             command_key_hash = get_project_key_hash(encryption_key)
         libraries_cloud_keys = {library: self._get_cloud_only_encryption_key(library, organization_id)
@@ -105,16 +105,20 @@ class PushManager:
         def is_pushed_encrypted(path: Path) -> bool:
             if encryption_action is not None and encryption_key is not None and libraries_cloud_keys.get(path, '') is not None:
                 return encryption_action == ActionType.ENCRYPT
-            return self._project_config_manager.get_project_config(path).get("encrypted", False)
-        encrypted = {path for path in all_projects_to_push if associated_libraries_to_push and is_pushed_encrypted(path)}
-        unencrypted_users = "', '".join(
-            path.relative_to(Path.cwd()).as_posix() for path in all_projects_to_push
-            if path not in encrypted and any(LeanLibraryReference(**library).path.expanduser().resolve() in encrypted
-                                             for library in self._project_config_manager.get_project_config(path).get("libraries", [])))
-        if unencrypted_users != "":
-            raise RuntimeError(f"The cloud doesn't let projects and libraries pushed without encryption use the encrypted libraries "
-                               f"pushed with them: '{unencrypted_users}'. Encrypt each of them locally with 'lean encrypt "
-                               f"<project> --key' to push it encrypted too, or decrypt the encrypted libraries they use")
+            return bool(self._project_config_manager.get_project_config(path).get("encrypted", False))
+
+        encrypted_libraries = {library.expanduser().resolve() for library in associated_libraries_to_push
+                               if is_pushed_encrypted(library)}
+        if encrypted_libraries:
+            unencrypted_users = "', '".join(
+                path.relative_to(Path.cwd()).as_posix() for path in all_projects_to_push
+                if not is_pushed_encrypted(path) and any(
+                    LeanLibraryReference(**library).path.expanduser().resolve() in encrypted_libraries
+                    for library in self._project_config_manager.get_project_config(path).get("libraries", [])))
+            if unencrypted_users != "":
+                raise RuntimeError(f"The cloud doesn't let projects and libraries pushed without encryption use the encrypted libraries "
+                                   f"pushed with them: '{unencrypted_users}'. Encrypt each of them locally with 'lean encrypt "
+                                   f"<project> --key' to push it encrypted too, or decrypt the encrypted libraries they use")
 
         for index, path in enumerate(all_projects_to_push, start=1):
 
@@ -142,14 +146,14 @@ class PushManager:
         doesn't say which key, and None when the project isn't encrypted only in the cloud."""
         project_config = self._project_config_manager.get_project_config(project)
         cloud_id = project_config.get("cloud-id")
-        if cloud_id is None or project_config.get("encrypted", False):
+        if cloud_id is None:
             return None
         try:
             cloud_project = self._get_cloud_project(cloud_id, organization_id)
-        except RequestFailedError:
-            # the push of the project reports the cloud project it can't read
-            return None
-        if not cloud_project.encrypted:
+        except RequestFailedError as error:
+            raise RuntimeError(
+                f"Cannot read cloud project for '{project.relative_to(Path.cwd()).as_posix()}': {error}") from error
+        if project_config.get("encrypted", False) or not cloud_project.encrypted:
             return None
         return cloud_project.encryptionKey.id if cloud_project.encryptionKey else ''
 

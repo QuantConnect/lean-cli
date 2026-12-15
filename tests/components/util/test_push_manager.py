@@ -874,6 +874,24 @@ def test_push_project_creates_nothing_when_an_unencrypted_library_uses_a_library
     assert container.project_config_manager.get_project_config(new_library_path).get("cloud-id") is None
 
 
+@pytest.mark.parametrize("encryption_action", [None, ActionType.DECRYPT])
+def test_push_project_pushes_nothing_when_unencrypted_project_uses_locally_encrypted_library(
+        encryption_action: Optional[ActionType]) -> None:
+    api_client, project_path, library_path, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
+    _encrypt_project_locally(library_path, encryption_key_path)
+    if encryption_action == ActionType.DECRYPT:
+        _encrypt_project_locally(project_path, encryption_key_path)
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    with pytest.raises(RuntimeError, match="pushed without encryption") as error:
+        push_manager.push_project(project_path, encryption_action,
+                                  encryption_key_path if encryption_action is not None else None)
+
+    assert "'Python Project'" in str(error.value)
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_not_called()
+
+
 def test_push_projects_decrypts_encrypted_cloud_library_pushed_on_its_own() -> None:
     api_client, _, library_path, _ = _create_project_with_library_in_encrypted_cloud_project()
 
@@ -899,6 +917,126 @@ def test_push_projects_sends_key_again_after_another_copy_of_the_project_removed
     assert [args[0] for args, _ in update_calls] == [32, 32]
     assert update_calls[0].kwargs["encryption_key"] == ""
     assert update_calls[1].kwargs["encryption_key"] == get_project_key_hash(encryption_key_path)
+
+
+@pytest.mark.parametrize("config_content", [
+    '{"libraries": null}',
+    '{"libraries": ["numpy", "pandas"]}',
+    '{"libraries": {"react": "18.0"}}',
+    '{"libraries": [{"package": "foo"}]}',
+    '[1, 2, 3]',
+])
+def test_push_projects_still_pushes_valid_projects_when_another_config_has_invalid_libraries(config_content: str) -> None:
+    create_fake_lean_cli_directory()
+
+    bad_dir = Path.cwd() / "Other App"
+    bad_dir.mkdir()
+    (bad_dir / "config.json").write_text(config_content, encoding="utf-8")
+
+    project_path = Path.cwd() / "Python Project"
+    cloud_project = create_api_project(1, project_path.name)
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", cloud_project.projectId)
+
+    api_client = mock.Mock()
+    api_client.projects.get = mock.MagicMock(return_value=cloud_project)
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+
+    assert not push_manager.push_projects([bad_dir, project_path])
+    api_client.projects.update.assert_called_once()
+    assert api_client.projects.update.call_args.args[0] == cloud_project.projectId
+
+
+def test_push_project_pushes_encrypted_project_with_unencrypted_library() -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+    library_path = Path.cwd() / "Library/Python Library"
+    container.library_manager.add_lean_library_reference_to_project(project_path, library_path)
+
+    encryption_key_path = Path.cwd() / "encryption.txt"
+    encryption_key_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+    key_hash = get_project_key_hash(encryption_key_path)
+
+    library_id = 31
+    project_id = 32
+    container.project_config_manager.get_project_config(library_path).set("cloud-id", library_id)
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", project_id)
+    cloud_projects = {
+        library_id: create_api_project(library_id, "Library/Python Library"),
+        project_id: create_api_project(project_id, project_path.name),
+    }
+
+    api_client = mock.Mock()
+    api_client.projects.get = mock.MagicMock(side_effect=lambda proj_id, *args: cloud_projects[proj_id])
+    api_client.encryption_keys.list = mock.MagicMock(return_value={"keys": [{"name": "test", "hash": key_hash}]})
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    push_manager.push_project(project_path, ActionType.ENCRYPT, encryption_key_path)
+
+    update_calls = api_client.projects.update.call_args_list
+    assert [args[0] for args, _ in update_calls] == [library_id, project_id]
+    assert update_calls[0].kwargs["encryption_key"] == ""
+    assert update_calls[1].kwargs["encryption_key"] == key_hash
+    push_manager._logger.warn.assert_not_called()
+
+
+@pytest.mark.parametrize("library_encrypted_locally", [False, True])
+def test_push_project_stops_before_writing_when_library_cloud_project_cannot_be_read(
+        library_encrypted_locally: bool) -> None:
+    api_client, project_path, library_path, encryption_key_path = _create_project_with_library_in_encrypted_cloud_project()
+    if library_encrypted_locally:
+        _encrypt_project_locally(library_path, encryption_key_path)
+    new_library_path = Path.cwd() / "Library/New Library"
+    container.project_manager.create_new_project(new_library_path, QCLanguage.Python)
+    container.library_manager.remove_lean_library_reference_from_project(project_path, library_path)
+    container.library_manager.add_lean_library_reference_to_project(project_path, new_library_path)
+    container.library_manager.add_lean_library_reference_to_project(new_library_path, library_path)
+
+    api_client.projects.get = mock.MagicMock(
+        side_effect=RequestFailedError(mock.Mock(status_code=503), "Project not found PID: 31"))
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    with pytest.raises(RuntimeError, match="Cannot read cloud project for 'Library/Python Library'") as error:
+        push_manager.push_project(project_path)
+
+    assert "Project not found PID: 31" in str(error.value)
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_not_called()
+    assert container.project_config_manager.get_project_config(new_library_path).get("cloud-id") is None
+
+
+def test_push_project_does_not_decrypt_library_after_transient_read_error() -> None:
+    api_client, project_path, library_path, _ = _create_project_with_library_in_encrypted_cloud_project()
+    encrypted_cloud_library = api_client.projects.get(31)
+    api_client.projects.get = mock.MagicMock(side_effect=[
+        RequestFailedError(mock.Mock(status_code=503), "Service unavailable"),
+        encrypted_cloud_library,
+    ])
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    with pytest.raises(RuntimeError, match="Cannot read cloud project for 'Library/Python Library'"):
+        push_manager.push_project(project_path)
+
+    assert api_client.projects.get.call_count == 1
+    api_client.projects.update.assert_not_called()
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")
+def test_push_project_does_not_rename_library_when_cloud_project_cannot_be_read() -> None:
+    library_path = Path.cwd() / "Library/Trailing Lib."
+    api_client, project_path, _, _ = _create_project_with_library_in_encrypted_cloud_project(library_path)
+    api_client.projects.get = mock.MagicMock(
+        side_effect=RequestFailedError(mock.Mock(status_code=503), "Service unavailable"))
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+    with pytest.raises(RuntimeError, match="Cannot read cloud project for 'Library/Trailing Lib.'"):
+        push_manager.push_project(project_path)
+
+    assert library_path.exists()
+    project_libraries = container.project_config_manager.get_project_config(project_path).get("libraries")
+    assert project_libraries == [{"name": "Trailing Lib.", "path": "Library/Trailing Lib."}]
+    api_client.projects.update.assert_not_called()
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")
