@@ -195,7 +195,7 @@ class PushManager:
         :param project_path: the local project to push
         :param organization_id: the id of the organization to push the project to
         :param suggested_rename_path: the path to move the project to.
-        :param use_cli_root_name: whether to name the project relative to the Lean CLI root without moving it locally
+        :param use_cli_root_name: whether to avoid moving the project locally and name it relative to the Lean CLI root (keeping the existing cloud name when disambiguating a linked nested project)
         :param used_names: case-folded cloud names already claimed by projects in the current batch
         :return: the path of the pushed project, which differs from project_path when the push renamed it
         """
@@ -262,7 +262,8 @@ class PushManager:
             # Project has cloud id which matches cloud project, update cloud project
             cloud_project = self._get_cloud_project(cloud_id, organization_id)
             assigned_cloud_name = self._get_assigned_cloud_name(project_config, local_name)
-            if assigned_cloud_name is not None:
+            if assigned_cloud_name is not None or (use_cli_root_name and not is_current_directory):
+                # Keep the existing cloud name when retaining a cloud-assigned name or disambiguating a colliding nested project
                 project_name = cloud_project.name
         else:
             # Project has invalid cloud id or no cloud id at all, create new cloud project

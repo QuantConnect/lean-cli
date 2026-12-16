@@ -1273,6 +1273,97 @@ def test_push_projects_from_inside_project_keeps_child_name_when_parent_gets_ass
     assert uploaded_files[inner_id]["Main.cs"] == "// inner v2"
 
 
+@pytest.mark.parametrize("inner_name", ["Twin", "twin"])
+@pytest.mark.parametrize("reverse_order", [False, True])
+def test_push_projects_from_inside_project_keeps_linked_child_cloud_name_when_fallback_is_occupied(
+        inner_name: str, reverse_order: bool) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    old_inner_path = outer_path / "OldName"
+    inner_path = outer_path / inner_name
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(old_inner_path)
+
+    # Pre-occupy the fallback Twin/<inner_name> with an unrelated cloud project
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([
+        create_api_project(10, f"Twin/{inner_name}")
+    ])
+    uploaded_files[10] = {"main.py": "# unrelated"}
+
+    # Push only Twin/OldName from the workspace root, leaving outer Twin unlinked
+    assert _create_push_manager(api_client, container.project_manager).push_projects([old_inner_path])
+    inner_id = container.project_config_manager.get_project_config(old_inner_path).get("cloud-id")
+    assert projects_by_id[inner_id].name == "Twin/OldName"
+
+    # Rename the child locally to Twin/<inner_name>, edit both projects, and push from inside outer Twin
+    old_inner_path.rename(inner_path)
+    (outer_path / "main.py").write_text("# outer v1", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner v1", encoding="utf-8")
+    os.chdir(outer_path)
+
+    batch = [inner_path, outer_path] if reverse_order else [outer_path, inner_path]
+    assert _create_push_manager(api_client, container.project_manager).push_projects(batch)
+
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert len({10, outer_id, inner_id}) == 3
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[inner_id].name == "Twin/OldName"
+    assert projects_by_id[10].name == f"Twin/{inner_name}"
+    assert uploaded_files[10] == {"main.py": "# unrelated"}
+    assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
+    assert uploaded_files[outer_id]["main.py"] == "# outer v1"
+    assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner v1"
+    assert not container.project_config_manager.get_project_config(inner_path).has("cloud-assigned-name")
+
+    # A repeat push from inside outer Twin continues updating both projects and leaves the unrelated one untouched
+    (outer_path / "main.py").write_text("# outer v2", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner v2", encoding="utf-8")
+    assert _create_push_manager(api_client, container.project_manager).push_projects(batch)
+
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[inner_id].name == "Twin/OldName"
+    assert projects_by_id[10].name == f"Twin/{inner_name}"
+    assert uploaded_files[10] == {"main.py": "# unrelated"}
+    assert uploaded_files[outer_id]["main.py"] == "# outer v2"
+    assert uploaded_files[inner_id]["Main.cs"] == "// inner v2"
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Windows does not allow creating the unsupported path")
+def test_push_projects_from_inside_project_keeps_linked_child_cloud_name_after_local_sanitization() -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    outer_path = workspace_root / "Twin"
+    inner_path = outer_path / "Twin:"
+    (workspace_root / "Python Project").rename(outer_path)
+    (workspace_root / "CSharp Project").rename(inner_path)
+    container.project_config_manager.get_project_config(inner_path).set("cloud-id", 21)
+    (outer_path / "main.py").write_text("# outer", encoding="utf-8")
+    (inner_path / "Main.cs").write_text("// inner sanitized", encoding="utf-8")
+    os.chdir(outer_path)
+
+    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api([
+        create_api_project(10, "Twin/Twin"),
+        create_api_project(21, "Twin/OldName"),
+    ])
+    uploaded_files[10] = {"main.py": "# unrelated"}
+
+    assert _create_push_manager(api_client, container.project_manager).push_projects([outer_path, inner_path])
+
+    renamed_inner = outer_path / "Twin"
+    assert renamed_inner.is_dir()
+    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert projects_by_id[outer_id].name == "Twin"
+    assert projects_by_id[21].name == "Twin/OldName"
+    assert projects_by_id[10].name == "Twin/Twin"
+    assert uploaded_files[10] == {"main.py": "# unrelated"}
+    assert uploaded_files[outer_id]["main.py"] == "# outer"
+    assert uploaded_files[21]["Main.cs"] == "// inner sanitized"
+
+
 def test_push_projects_from_inside_project_reserves_only_actual_cloud_name_when_parent_update_fails() -> None:
     create_fake_lean_cli_directory()
 
