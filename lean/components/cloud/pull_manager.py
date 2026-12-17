@@ -12,6 +12,7 @@
 # limitations under the License.
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Optional, Tuple
 from lean.components.api.api_client import APIClient
 from lean.components.config.project_config_manager import ProjectConfigManager
@@ -224,6 +225,9 @@ class PullManager:
             cloud_files = get_appropriate_files_from_cloud_project(project, cloud_files, encryption_key, organization_id, encryption_action)
 
         resolved_project_path = local_project_path.resolve()
+        files_to_pull = []
+        names_by_path = {}
+        case_sensitive = None
 
         for cloud_file in cloud_files:
             self._last_file = cloud_file.name
@@ -249,6 +253,24 @@ class PullManager:
                 self._logger.warn(
                     f"Skipping file with invalid path '{cloud_file.name}' in project '{project.name}'")
                 continue
+
+            # Check before updating either file, including when one already exists locally.
+            key = str(local_file_path).casefold()
+            previous = names_by_path.setdefault(key, cloud_file.name)
+            if previous != cloud_file.name:
+                # Case sensitivity depends on the destination volume, not just the OS.
+                if case_sensitive is None:
+                    with TemporaryDirectory(dir=resolved_project_path, prefix="lean-case-") as probe:
+                        directory = Path(probe)
+                        case_sensitive = not directory.with_name(directory.name.swapcase()).exists()
+                if not case_sensitive:
+                    raise ValueError(f"Cloud files '{previous}' and '{cloud_file.name}' conflict "
+                                     "on this case-insensitive filesystem.")
+
+            files_to_pull.append((cloud_file, local_file_path))
+
+        for cloud_file, local_file_path in files_to_pull:
+            self._last_file = cloud_file.name
 
             # Skip if the local file already exists with the correct content
             if local_file_path.exists():

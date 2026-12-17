@@ -19,6 +19,8 @@ import os
 import platform
 import pytest
 
+from pyfakefs.fake_filesystem import FakeFilesystem
+
 from lean.components.cloud.pull_manager import PullManager
 from lean.components.config.storage import Storage
 from lean.components.util.project_manager import ProjectManager
@@ -497,6 +499,47 @@ def test_pull_project_doesnt_pull_libraries_the_user_doesnt_have_access_to() -> 
          for library in test_library_own_libraries],
         any_order=True)
     library_manager.remove_lean_library_from_project.assert_not_called()
+
+
+@pytest.mark.parametrize("case_sensitive", [True, False])
+@pytest.mark.parametrize("existing", [True, False])
+def test_pull_files_case_distinct_paths(fake_filesystem: FakeFilesystem, case_sensitive: bool, existing: bool) -> None:
+    fake_filesystem.is_case_sensitive = case_sensitive
+    project = create_api_project(2005, "Case Conflict")
+    if existing:
+        create_fake_lean_cli_project(project.name, "Python")
+    else:
+        create_fake_lean_cli_directory()
+    project_path = Path.cwd() / project.name
+    first = project_path / "Utils" / "Prices.py"
+    second = project_path / "utils" / "prices.py"
+    if existing:
+        container.project_config_manager.get_project_config(project_path).set("cloud-id", project.projectId)
+        first.parent.mkdir(parents=True, exist_ok=True)
+        first.write_text("# local\n", encoding="utf-8")
+
+    now = datetime.now()
+    api_client = mock.Mock()
+    api_client.files.get_all.return_value = [
+        QCFullFile(name="Utils/Prices.py", content="FIRST = 1", modified=now, isLibrary=False),
+        QCFullFile(name="utils/prices.py", content="SECOND = 2", modified=now, isLibrary=False),
+    ]
+    api_client.lean.environments.return_value = create_lean_environments()
+    manager = _create_pull_manager(api_client, container.project_config_manager)
+    manager.pull_projects([project], [project])
+
+    if case_sensitive:
+        manager._logger.warn.assert_not_called()
+        assert first.read_text(encoding="utf-8") == "FIRST = 1\n"
+        assert second.read_text(encoding="utf-8") == "SECOND = 2\n"
+    else:
+        manager._logger.warn.assert_called_once()
+        message = manager._logger.warn.call_args[0][0]
+        assert "Utils/Prices.py" in message and "utils/prices.py" in message
+        if existing:
+            assert first.read_text(encoding="utf-8") == "# local\n"
+        else:
+            assert not first.exists()
 
 
 @pytest.mark.parametrize("invalid_name", [
