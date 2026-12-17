@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from lean.components.config.storage import Storage
 from lean.components.util.xml_manager import XMLManager
 from lean.constants import PROJECT_CONFIG_FILE_NAME
+from lean.models.api import QCLanguage
 from lean.models.utils import CSharpLibrary
 
 
@@ -77,6 +78,22 @@ class ProjectConfigManager:
         """
         project_config = self.try_read_project_config(project_directory)
         return project_config.get("cloud-id") if project_config is not None else None
+
+    def is_project_directory(self, project_directory: Path) -> bool:
+        """Returns whether the directory has a Lean project configuration without modifying any file.
+
+        :param project_directory: the path to the directory that may contain a Lean project
+        :return: True if the directory's config.json declares a valid Lean language or a positive integer cloud id
+        """
+        config = self.try_read_project_config(project_directory)
+        if config is None:
+            return False
+        language = config.get("algorithm-language")
+        cloud_id = config.get("cloud-id")
+        return (
+            (isinstance(language, str) and language in QCLanguage.__members__) or
+            (isinstance(cloud_id, int) and not isinstance(cloud_id, bool) and cloud_id > 0)
+        )
 
     def get_local_id(self, project_directory: Path) -> int:
         """Returns the local id of a project.

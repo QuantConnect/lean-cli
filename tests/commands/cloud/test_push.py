@@ -1071,8 +1071,8 @@ def test_cloud_push_from_inside_project_repeats_after_cloud_assigned_name(
     assert project_path.is_dir()
 
 
-@pytest.mark.parametrize("inner_name", ["Twin", "twin"])
-def test_cloud_push_from_inside_project_with_colliding_nested_project(inner_name: str) -> None:
+@pytest.mark.parametrize("inner_name", ["Twin", "Nested"])
+def test_cloud_push_from_inside_project_pushes_only_current_project_when_nested_projects_exist(inner_name: str) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
@@ -1115,8 +1115,9 @@ def test_cloud_push_from_inside_project_with_colliding_nested_project(inner_name
     assert "Cannot push" not in first_result.output
     inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
     assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
+    initial_inner_files = dict(uploaded_files[inner_id])
 
-    # Edit both and push from inside outer Twin
+    # Edit both and run bare `lean cloud push` from inside outer Twin: only Twin is pushed
     (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
     (inner_path / "Main.cs").write_text("// inner edit", encoding="utf-8")
     os.chdir(outer_path)
@@ -1126,12 +1127,22 @@ def test_cloud_push_from_inside_project_with_colliding_nested_project(inner_name
     assert "Cannot push" not in second_result.output
 
     outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
+    assert outer_id != inner_id
     assert projects_by_id[outer_id].name == "Twin"
     assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
     assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
     assert uploaded_files[outer_id]["main.py"] == "# outer edit"
-    assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
-    assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+    assert uploaded_files[inner_id] == initial_inner_files
+
+    # Pushing the nested project explicitly with --project still names it relative to cwd
+    if inner_name != "Twin":
+        init_container(api_client_to_use=api_client)
+        nested_result = CliRunner().invoke(lean, ["cloud", "push", "--project", inner_name])
+        assert nested_result.exit_code == 0
+        assert "Cannot push" not in nested_result.output
+        assert projects_by_id[inner_id].name == inner_name
+        assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
+        assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
 
 
 def test_cloud_push_current_directory_excludes_nested_project_files_and_keeps_subdirectories() -> None:
@@ -1203,154 +1214,63 @@ def test_cloud_push_current_directory_excludes_nested_project_files_and_keeps_su
     assert indicator_config.read_text(encoding="utf-8") == '{"period": 30}'
     assert notes_config.read_bytes() == notes_config_bytes
 
-    # Even after a bare `lean cloud push` runs inside Strategy, a follow-up `--project .` still keeps trend_helper.py
+    # Bare `lean cloud push` inside Strategy pushes only Strategy, leaving Nested unpushed
     init_container(api_client_to_use=api_client)
-    CliRunner().invoke(lean, ["cloud", "push"])
+    bare_result = CliRunner().invoke(lean, ["cloud", "push"])
+    assert bare_result.exit_code == 0
+    assert "Cannot push" not in bare_result.output
+    assert container.project_config_manager.get_project_config(nested_path).get("cloud-id") is None
+    assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
+
+    # Explicit `--project Nested` still pushes the nested project on its own
+    init_container(api_client_to_use=api_client)
+    nested_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Nested"])
+    assert nested_result.exit_code == 0
+    assert "Cannot push" not in nested_result.output
     nested_id = container.project_config_manager.get_project_config(nested_path).get("cloud-id")
     assert set(uploaded_files[nested_id]) == {"Main.cs", "Research.ipynb"}
 
-    init_container(api_client_to_use=api_client)
-    repeat_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "."])
-    assert repeat_result.exit_code == 0
-    assert "Cannot push" not in repeat_result.output
-    assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
 
-
-def test_cloud_push_from_inside_project_keeps_existing_child_name_when_parent_gets_assigned_name() -> None:
+def test_cloud_push_from_cli_root_with_stray_config_still_pushes_workspace_projects() -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
-    outer_path = workspace_root / "Twin"
-    inner_path = outer_path / "Twin"
-    (workspace_root / "Python Project").rename(outer_path)
-    (workspace_root / "CSharp Project").rename(inner_path)
+    (workspace_root / "config.json").write_text('{"algorithm-language": "Python", "parameters": {}}', encoding="utf-8")
 
-    projects_by_id = {10: create_api_project(10, "Twin/Twin")}
-    uploaded_files = {}
-    next_id = 100
+    push_manager = mock.Mock()
+    init_container(push_manager_to_use=push_manager)
 
-    def create_project(name, language, org_id):
-        nonlocal next_id
-        assigned = name
-        suffix = 1
-        while any(p.name.casefold() == assigned.casefold() for p in projects_by_id.values()):
-            assigned = f"{name} {suffix}"
-            suffix += 1
-        project = create_api_project(next_id, assigned)
-        project.language = language
-        projects_by_id[next_id] = project
-        next_id += 1
-        return project
+    result = CliRunner().invoke(lean, ["cloud", "push"])
 
-    def update_project(project_id, **kwargs):
-        project = projects_by_id[project_id]
-        new_name = kwargs.get("name")
-        if new_name is not None and new_name != project.name:
-            if any(p.projectId != project_id and p.name.casefold() == new_name.casefold()
-                   for p in projects_by_id.values()):
-                raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
-            project.name = new_name
-        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
-
-    api_client = mock.Mock()
-    api_client.projects.create = mock.MagicMock(side_effect=create_project)
-    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
-    api_client.projects.update = mock.MagicMock(side_effect=update_project)
-
-    # Push only the child from inside outer Twin so the child owns "Twin"
-    os.chdir(outer_path)
-    init_container(api_client_to_use=api_client)
-    first_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Twin"])
-    assert first_result.exit_code == 0
-    assert "Cannot push" not in first_result.output
-    inner_id = container.project_config_manager.get_project_config(inner_path).get("cloud-id")
-    assert projects_by_id[inner_id].name == "Twin"
-
-    # Edit both and run bare `lean cloud push` with outer Twin still unlinked
-    (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
-    (inner_path / "Main.cs").write_text("// inner edit", encoding="utf-8")
-    init_container(api_client_to_use=api_client)
-    second_result = CliRunner().invoke(lean, ["cloud", "push"])
-    assert second_result.exit_code == 0
-    assert "Cannot push" not in second_result.output
-
-    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
-    assert projects_by_id[outer_id].name == "Twin 1"
-    assert projects_by_id[inner_id].name == "Twin"
-    assert projects_by_id[10].name == "Twin/Twin"
-    assert uploaded_files[outer_id]["main.py"] == "# outer edit"
-    assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+    assert result.exit_code == 0
+    push_manager.push_projects.assert_called_once()
+    pushed_paths = set(push_manager.push_projects.call_args.args[0])
+    assert workspace_root in pushed_paths
+    assert workspace_root / "Python Project" in pushed_paths
+    assert workspace_root / "CSharp Project" in pushed_paths
 
 
-def test_cloud_push_from_inside_project_keeps_linked_child_cloud_name_when_fallback_is_occupied() -> None:
+def test_cloud_push_from_non_project_subfolder_with_module_config_still_pushes_nested_projects() -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
-    outer_path = workspace_root / "Twin"
-    old_inner_path = outer_path / "OldName"
-    inner_path = outer_path / "Twin"
-    (workspace_root / "Python Project").rename(outer_path)
-    (workspace_root / "CSharp Project").rename(old_inner_path)
+    folder = workspace_root / "Portfolio"
+    folder.mkdir()
+    module_config = folder / "config.json"
+    module_config.write_text('{"period": 30}', encoding="utf-8")
+    child_path = folder / "Momentum"
+    (workspace_root / "Python Project").rename(child_path)
+    os.chdir(folder)
 
-    projects_by_id = {10: create_api_project(10, "Twin/Twin")}
-    uploaded_files = {10: {"main.py": "# unrelated"}}
-    next_id = 100
+    push_manager = mock.Mock()
+    init_container(push_manager_to_use=push_manager)
 
-    def create_project(name, language, org_id):
-        nonlocal next_id
-        assigned = name
-        suffix = 1
-        while any(p.name.casefold() == assigned.casefold() for p in projects_by_id.values()):
-            assigned = f"{name} {suffix}"
-            suffix += 1
-        project = create_api_project(next_id, assigned)
-        project.language = language
-        projects_by_id[next_id] = project
-        next_id += 1
-        return project
+    result = CliRunner().invoke(lean, ["cloud", "push"])
 
-    def update_project(project_id, **kwargs):
-        project = projects_by_id[project_id]
-        new_name = kwargs.get("name")
-        if new_name is not None and new_name != project.name:
-            if any(p.projectId != project_id and p.name.casefold() == new_name.casefold()
-                   for p in projects_by_id.values()):
-                raise RequestFailedError(mock.Mock(status_code=400), "Given name already exist")
-            project.name = new_name
-        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
-
-    api_client = mock.Mock()
-    api_client.projects.create = mock.MagicMock(side_effect=create_project)
-    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
-    api_client.projects.update = mock.MagicMock(side_effect=update_project)
-
-    # Push only Twin/OldName from the workspace root, leaving outer Twin unlinked
-    init_container(api_client_to_use=api_client)
-    first_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Twin/OldName"])
-    assert first_result.exit_code == 0
-    assert "Cannot push" not in first_result.output
-    inner_id = container.project_config_manager.get_project_config(old_inner_path).get("cloud-id")
-    assert projects_by_id[inner_id].name == "Twin/OldName"
-
-    # Rename child locally to Twin/Twin, edit both projects, and run bare `lean cloud push` inside outer Twin
-    old_inner_path.rename(inner_path)
-    (outer_path / "main.py").write_text("# outer edit", encoding="utf-8")
-    (inner_path / "Main.cs").write_text("// inner edit", encoding="utf-8")
-    os.chdir(outer_path)
-    init_container(api_client_to_use=api_client)
-    second_result = CliRunner().invoke(lean, ["cloud", "push"])
-    assert second_result.exit_code == 0
-    assert "Cannot push" not in second_result.output
-
-    outer_id = container.project_config_manager.get_project_config(outer_path).get("cloud-id")
-    assert len({10, outer_id, inner_id}) == 3
-    assert projects_by_id[outer_id].name == "Twin"
-    assert projects_by_id[inner_id].name == "Twin/OldName"
-    assert projects_by_id[10].name == "Twin/Twin"
-    assert uploaded_files[10] == {"main.py": "# unrelated"}
-    assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
-    assert uploaded_files[outer_id]["main.py"] == "# outer edit"
-    assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
-    assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+    assert result.exit_code == 0
+    push_manager.push_projects.assert_called_once()
+    pushed_paths = set(push_manager.push_projects.call_args.args[0])
+    assert child_path in pushed_paths
+    assert module_config.read_text(encoding="utf-8") == '{"period": 30}'
 
 
