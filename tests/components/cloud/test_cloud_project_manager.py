@@ -228,11 +228,10 @@ def test_get_cloud_project_given_by_id_finds_renamed_project_after_an_entry_it_c
     api_client.projects.update.assert_called()
 
 
-@pytest.mark.parametrize("working_directory", ["Python Project", "Sub"])
-def test_get_cloud_project_given_by_id_does_not_push_project_outside_the_working_directory(working_directory: str) -> None:
+def test_get_cloud_project_given_by_id_does_not_push_project_outside_the_working_directory() -> None:
     create_fake_lean_cli_directory()
     (Path.cwd() / "Sub").mkdir()
-    os.chdir(Path.cwd() / working_directory)
+    os.chdir(Path.cwd() / "Sub")
 
     cloud_project = create_api_project(20, "Python Project")
 
@@ -456,3 +455,43 @@ def test_get_cloud_project_and_local_path_pushes_current_nested_project_director
     api_client.projects.create.assert_called_once_with("Folder/Strategy", cloud_project.language, "abc")
     api_client.projects.update.assert_called_once()
     assert api_client.projects.update.call_args.kwargs["name"] == "Folder/Strategy"
+
+
+@pytest.mark.parametrize("input_value,existing_cloud_name", [
+    ("20", "Folder/Strategy"),
+    ("Folder/Strategy", "Folder/Strategy"),
+    ("20", "Old Name"),
+    ("Old Name", "Old Name"),
+])
+def test_get_cloud_project_and_local_path_pushes_current_nested_project_given_by_id_or_name(
+        input_value: str, existing_cloud_name: str) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
+    (project_path / "main.py").write_text("# local edit", encoding="utf-8")
+    os.chdir(project_path)
+
+    cloud_project = create_api_project(20, existing_cloud_name)
+
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [cloud_project]
+    api_client.projects.get.return_value = cloud_project
+
+    initialize_container(api_client_to_use=api_client)
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", 20)
+
+    assert container.cloud_project_manager.get_cloud_project_and_local_path(input_value, push=True) == \
+           (cloud_project, project_path)
+    assert project_path.is_dir()
+    assert not (project_path / "_").exists()
+    assert not (project_path / "Folder").exists()
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_called_once()
+    args, kwargs = api_client.projects.update.call_args
+    assert args[0] == 20
+    assert kwargs["name"] == "Folder/Strategy"
+    assert {"name": "main.py", "content": "# local edit"} in kwargs["files"]
+

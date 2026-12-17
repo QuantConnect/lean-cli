@@ -56,9 +56,16 @@ def push(project: Optional[Path], encrypt: Optional[bool], decrypt: Optional[boo
     if decrypt:
         encryption_action = ActionType.DECRYPT
 
+    project_config_manager = container.project_config_manager
+
     # Parse which projects need to be pushed
+    if project is None:
+        cwd = Path.cwd()
+        if (project_config_manager.is_project_directory(cwd) and
+                cwd.resolve() != container.lean_config_manager.get_cli_root_directory().resolve()):
+            project = cwd
+
     if project is not None:
-        project_config_manager = container.project_config_manager
         project_config = project_config_manager.get_project_config(project)
         if not project_config.file.exists():
             raise RuntimeError(f"'{project}' is not a Lean project")
@@ -71,15 +78,6 @@ def push(project: Optional[Path], encrypt: Optional[bool], decrypt: Optional[boo
     else:
         if key is not None:
             raise RuntimeError(f"Encryption key can only be specified when pushing a single project.")
-        cwd = Path.cwd()
-        is_project_dir = container.project_config_manager.is_project_directory(cwd)
-        if is_project_dir:
-            try:
-                is_project_dir = cwd.resolve() != container.lean_config_manager.get_cli_root_directory().resolve()
-            except Exception:
-                pass
-        if is_project_dir:
-            projects_to_push = [cwd]
-        else:
-            projects_to_push = [p.parent for p in cwd.rglob(PROJECT_CONFIG_FILE_NAME)]
+        projects_to_push = [p.parent for p in Path.cwd().rglob(PROJECT_CONFIG_FILE_NAME)
+                            if project_config_manager.is_project_directory(p.parent)]
         push_manager.push_projects(projects_to_push, [], encryption_action, key, force)

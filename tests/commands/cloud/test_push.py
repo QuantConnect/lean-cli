@@ -1130,7 +1130,7 @@ def test_cloud_push_from_inside_project_pushes_only_current_project_when_nested_
     assert outer_id != inner_id
     assert projects_by_id[outer_id].name == "Twin"
     assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
-    assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [inner_id, outer_id]
     assert uploaded_files[outer_id]["main.py"] == "# outer edit"
     assert uploaded_files[inner_id] == initial_inner_files
 
@@ -1145,90 +1145,63 @@ def test_cloud_push_from_inside_project_pushes_only_current_project_when_nested_
         assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
 
 
-def test_cloud_push_current_directory_excludes_nested_project_files_and_keeps_subdirectories() -> None:
+@pytest.mark.parametrize("command", [["cloud", "push"], ["cloud", "push", "--project", "."]])
+def test_cloud_push_from_inside_project_supports_encryption_key(command: list) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
-    strategy_path = workspace_root / "Strategy"
-    nested_path = strategy_path / "Nested"
-    (workspace_root / "Python Project").rename(strategy_path)
-    (workspace_root / "CSharp Project").rename(nested_path)
-    (strategy_path / "utils").mkdir()
-    (strategy_path / "utils" / "helper.py").write_text("# top helper", encoding="utf-8")
-    (strategy_path / "indicators").mkdir()
-    indicator_config = strategy_path / "indicators" / "config.json"
-    indicator_config.write_text('{"period": 30}', encoding="utf-8")
-    (strategy_path / "indicators" / "trend_helper.py").write_text("# trend helper", encoding="utf-8")
-    (strategy_path / "notes").mkdir()
-    notes_config = strategy_path / "notes" / "config.json"
-    notes_config_bytes = b'{\n    // local note settings\n    "period": 10\n}\n'
-    notes_config.write_bytes(notes_config_bytes)
-    (strategy_path / "notes" / "note_helper.py").write_text("# note helper", encoding="utf-8")
-    (nested_path / "Main.cs").write_text("// edited child", encoding="utf-8")
+    project_path = workspace_root / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (workspace_root / "Python Project").rename(project_path)
 
-    projects_by_id = {}
-    uploaded_files = {}
-    next_id = 50
-
-    def create_project(name, language, org_id):
-        nonlocal next_id
-        project = create_api_project(next_id, name)
-        project.language = language
-        projects_by_id[next_id] = project
-        next_id += 1
-        return project
-
-    def update_project(project_id, **kwargs):
-        uploaded_files[project_id] = {file["name"]: file["content"] for file in kwargs["files"]}
+    encryption_file_path = project_path / "encryption.txt"
+    encryption_file_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+    key_hash = get_project_key_hash(encryption_file_path)
 
     api_client = mock.Mock()
-    api_client.projects.create = mock.MagicMock(side_effect=create_project)
-    api_client.projects.get = mock.MagicMock(side_effect=lambda project_id, *_: projects_by_id[project_id])
-    api_client.projects.update = mock.MagicMock(side_effect=update_project)
+    api_client.encryption_keys.list = mock.MagicMock(return_value={'keys': [{'name': 'test', 'hash': key_hash}]})
+    cloud_project = create_api_project(42, "Folder/Strategy")
+    api_client.projects.create = mock.MagicMock(return_value=cloud_project)
+    api_client.files.get_all = mock.MagicMock(return_value=[])
 
-    # Pushing from the workspace root retains the existing file set (including indicators/trend_helper.py)
+    os.chdir(project_path)
     init_container(api_client_to_use=api_client)
-    workspace_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Strategy"])
-    assert workspace_result.exit_code == 0
-    assert "Cannot push" not in workspace_result.output
-    strategy_id = container.project_config_manager.get_project_config(strategy_path).get("cloud-id")
-    assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
-    assert "notes/note_helper.py" in uploaded_files[strategy_id]
-    assert indicator_config.read_text(encoding="utf-8") == '{"period": 30}'
-    assert notes_config.read_bytes() == notes_config_bytes
 
-    # Pushing the current directory excludes Nested/* while keeping module-settings subdirectories untouched
-    os.chdir(strategy_path)
-    init_container(api_client_to_use=api_client)
-    cwd_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "."])
-    assert cwd_result.exit_code == 0
-    assert "Cannot push" not in cwd_result.output
-    assert set(uploaded_files[strategy_id]) == {
-        "main.py",
-        "research.ipynb",
-        "utils/helper.py",
-        "indicators/trend_helper.py",
-        "notes/note_helper.py",
+    result = CliRunner().invoke(lean, [*command, "--encrypt", "--key", "encryption.txt"])
+
+    assert result.exit_code == 0
+    assert "Cannot push" not in result.output
+    assert project_path.is_dir()
+    api_client.encryption_keys.list.assert_called()
+    api_client.projects.create.assert_called_once_with("Folder/Strategy", QCLanguage.Python, "abc")
+    expected_encrypted_files = _get_expected_encrypted_files_content()
+    expected_arguments = {
+        "name": "Folder/Strategy",
+        "description": "",
+        "files": [{'name': name, 'content': content} for name, content in expected_encrypted_files.items()],
+        "libraries": [],
+        "encryption_key": key_hash,
+        "code_source_id": "cli"
     }
-    assert uploaded_files[strategy_id]["indicators/trend_helper.py"] == "# trend helper"
-    assert indicator_config.read_text(encoding="utf-8") == '{"period": 30}'
-    assert notes_config.read_bytes() == notes_config_bytes
+    api_client.projects.update.assert_called_once_with(42, **expected_arguments)
 
-    # Bare `lean cloud push` inside Strategy pushes only Strategy, leaving Nested unpushed
-    init_container(api_client_to_use=api_client)
-    bare_result = CliRunner().invoke(lean, ["cloud", "push"])
-    assert bare_result.exit_code == 0
-    assert "Cannot push" not in bare_result.output
-    assert container.project_config_manager.get_project_config(nested_path).get("cloud-id") is None
-    assert "indicators/trend_helper.py" in uploaded_files[strategy_id]
 
-    # Explicit `--project Nested` still pushes the nested project on its own
-    init_container(api_client_to_use=api_client)
-    nested_result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Nested"])
-    assert nested_result.exit_code == 0
-    assert "Cannot push" not in nested_result.output
-    nested_id = container.project_config_manager.get_project_config(nested_path).get("cloud-id")
-    assert set(uploaded_files[nested_id]) == {"Main.cs", "Research.ipynb"}
+def test_cloud_push_outside_project_rejects_encryption_key() -> None:
+    create_fake_lean_cli_directory()
+
+    encryption_file_path = Path.cwd() / "encryption.txt"
+    encryption_file_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+
+    push_manager = mock.Mock()
+    init_container(push_manager_to_use=push_manager)
+
+    result = CliRunner().invoke(lean, ["cloud", "push", "--encrypt", "--key", str(encryption_file_path)])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+    assert "Encryption key can only be specified when pushing a single project" in str(result.exception)
+    push_manager.push_project.assert_not_called()
+    push_manager.push_projects.assert_not_called()
 
 
 def test_cloud_push_from_cli_root_with_stray_config_still_pushes_workspace_projects() -> None:
@@ -1250,27 +1223,63 @@ def test_cloud_push_from_cli_root_with_stray_config_still_pushes_workspace_proje
     assert workspace_root / "CSharp Project" in pushed_paths
 
 
-def test_cloud_push_from_non_project_subfolder_with_module_config_still_pushes_nested_projects() -> None:
+@pytest.mark.parametrize("run_from_subfolder", [False, True])
+def test_cloud_push_outside_project_leaves_non_project_configs_unchanged(run_from_subfolder: bool) -> None:
     create_fake_lean_cli_directory()
 
     workspace_root = Path.cwd()
-    folder = workspace_root / "Portfolio"
-    folder.mkdir()
-    module_config = folder / "config.json"
-    module_config.write_text('{"period": 30}', encoding="utf-8")
-    child_path = folder / "Momentum"
-    (workspace_root / "Python Project").rename(child_path)
-    os.chdir(folder)
+    if run_from_subfolder:
+        run_dir = workspace_root / "Portfolio"
+        run_dir.mkdir()
+        project_path = run_dir / "Momentum"
+        (workspace_root / "Python Project").rename(project_path)
+        expected_pushed_names = {"Momentum"}
+    else:
+        run_dir = workspace_root
+        project_path = workspace_root / "Python Project"
+        expected_pushed_names = {
+            "Python Project",
+            "CSharp Project",
+            "Library/Python Library",
+            "Library/CSharp Library",
+        }
 
-    push_manager = mock.Mock()
-    init_container(push_manager_to_use=push_manager)
+    non_project_configs = [
+        (project_path / "indicators" / "config.json", b'{"period": 30}'),
+        (project_path / "notes" / "config.json", b'{\n    // tuning\n    "period": 10\n}\n'),
+    ]
+    if run_from_subfolder:
+        non_project_configs.append((run_dir / "config.json", b'{"period": 30}'))
+
+    for config_path, raw_bytes in non_project_configs:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_bytes(raw_bytes)
+
+    os.chdir(run_dir)
+
+    next_id = 100
+
+    def create_project(name: str, language: QCLanguage, organization_id: str):
+        nonlocal next_id
+        project = create_api_project(next_id, name)
+        project.language = language
+        next_id += 1
+        return project
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(side_effect=create_project)
+    api_client.projects.update = mock.Mock()
+
+    init_container(api_client_to_use=api_client)
 
     result = CliRunner().invoke(lean, ["cloud", "push"])
 
     assert result.exit_code == 0
-    push_manager.push_projects.assert_called_once()
-    pushed_paths = set(push_manager.push_projects.call_args.args[0])
-    assert child_path in pushed_paths
-    assert module_config.read_text(encoding="utf-8") == '{"period": 30}'
+    assert "Cannot push" not in result.output
+    created_names = {call.args[0] for call in api_client.projects.create.call_args_list}
+    assert created_names == expected_pushed_names
+    for config_path, raw_bytes in non_project_configs:
+        assert config_path.is_file()
+        assert config_path.read_bytes() == raw_bytes
 
 

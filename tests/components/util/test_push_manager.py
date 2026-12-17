@@ -927,7 +927,6 @@ def test_push_projects_from_inside_project_with_nested_project_pushes_both() -> 
         call.args[0]: {file["name"]: file["content"] for file in call.kwargs["files"]}
         for call in api_client.projects.update.call_args_list
     }
-    assert set(files_by_id[100]) == {"main.py", "research.ipynb", "utils/helper.py"}
     assert files_by_id[100]["main.py"] == "# parent main"
     assert files_by_id[100]["utils/helper.py"] == "# parent helper"
     assert set(files_by_id[101]) == {"Main.cs", "Research.ipynb"}
@@ -1149,115 +1148,5 @@ def test_push_projects_preserves_input_order_for_sibling_renames() -> None:
     assert projects_by_id[11].name == "Momentum"
     assert uploaded_files[10]["main.py"] == "# archive edit"
     assert uploaded_files[11]["main.py"] == "# momentum edit"
-
-
-@pytest.mark.parametrize("project_arg_factory", [
-    lambda project_path: project_path,
-    lambda _: Path("."),
-    lambda project_path: Path("..") / project_path.name,
-])
-def test_push_projects_from_inside_project_excludes_nested_lean_projects_and_keeps_module_settings(
-        project_arg_factory) -> None:
-    create_fake_lean_cli_directory()
-
-    workspace_root = Path.cwd()
-    top_path = workspace_root / "Top"
-    (workspace_root / "Python Project").rename(top_path)
-    (top_path / "main.py").write_text("# top main", encoding="utf-8")
-
-    # Real nested Lean projects at different depths (must be excluded from Top)
-    nested_python = top_path / "NestedPython"
-    container.project_manager.create_new_project(nested_python, QCLanguage.Python)
-    (nested_python / "main.py").write_text("# nested py", encoding="utf-8")
-    (nested_python / "sub").mkdir()
-    (nested_python / "sub" / "helper.py").write_text("# nested py sub", encoding="utf-8")
-
-    nested_csharp = top_path / "NestedCSharp"
-    (workspace_root / "CSharp Project").rename(nested_csharp)
-
-    nested_linked = top_path / "sub" / "LinkedOnly"
-    nested_linked.mkdir(parents=True)
-    (nested_linked / "config.json").write_text('{"cloud-id": 99}', encoding="utf-8")
-    (nested_linked / "main.py").write_text("# linked only", encoding="utf-8")
-
-    # Ordinary module subdirectories with non-Lean config.json variants (must be uploaded & untouched)
-    non_lean_configs = {
-        "indicators": b'{"period": 30}',
-        "params_only": b'{"parameters": {"fast": "10"}}',
-        "with_local_id": b'{"period": 30, "local-id": 123456789}',
-        "bad_types": b'{"cloud-id": true, "algorithm-language": ["Python"]}',
-        "unknown_lang": b'{"algorithm-language": "Rust", "cloud-id": "123"}',
-        "empty_obj": b"{}",
-        "commented": b'{\n    // module settings\n    "period": 14\n}\n',
-        "malformed": b"{not valid json",
-        "array_cfg": b"[1, 2, 3]",
-        "binary_cfg": b"\xff\xfe\x00",
-    }
-    expected_files = {"main.py", "research.ipynb", "sub/shared.py", "indicators/sub/helper.py", "dir_cfg/helper.py"}
-    (top_path / "sub" / "shared.py").write_text("# shared", encoding="utf-8")
-    (top_path / "indicators" / "sub").mkdir(parents=True)
-    (top_path / "indicators" / "sub" / "helper.py").write_text("# indicator sub", encoding="utf-8")
-    # Real Lean project nested inside an ordinary-config directory must still be excluded
-    nested_in_indicators = top_path / "indicators" / "DeepProject"
-    container.project_manager.create_new_project(nested_in_indicators, QCLanguage.Python)
-    (nested_in_indicators / "main.py").write_text("# deep project", encoding="utf-8")
-
-    (top_path / "dir_cfg" / "config.json").mkdir(parents=True)
-    (top_path / "dir_cfg" / "helper.py").write_text("# dir cfg helper", encoding="utf-8")
-
-    for dir_name, raw_bytes in non_lean_configs.items():
-        subdir = top_path / dir_name
-        subdir.mkdir(parents=True, exist_ok=True)
-        (subdir / "config.json").write_bytes(raw_bytes)
-        (subdir / "helper.py").write_text(f"# {dir_name}", encoding="utf-8")
-        expected_files.add(f"{dir_name}/helper.py")
-
-    os.chdir(top_path)
-    api_client, projects_by_id, uploaded_files = _create_stateful_cloud_api()
-    push_manager = _create_push_manager(api_client, container.project_manager)
-    assert push_manager.push_projects([project_arg_factory(top_path)])
-
-    top_id = container.project_config_manager.get_project_config(top_path).get("cloud-id")
-    assert projects_by_id[top_id].name == "Top"
-    assert set(uploaded_files[top_id]) == expected_files
-    assert uploaded_files[top_id]["indicators/helper.py"] == "# indicators"
-
-    for dir_name, raw_bytes in non_lean_configs.items():
-        config_file = top_path / dir_name / "config.json"
-        assert config_file.is_file()
-        assert config_file.read_bytes() == raw_bytes
-    assert (top_path / "dir_cfg" / "config.json").is_dir()
-
-
-@pytest.mark.parametrize("push_from_subfolder", [False, True])
-def test_push_projects_from_other_working_directories_retains_existing_file_sets(push_from_subfolder: bool) -> None:
-    create_fake_lean_cli_directory()
-
-    workspace_root = Path.cwd()
-    strategy_path = workspace_root / "Folder" / "Strategy"
-    strategy_path.parent.mkdir()
-    (workspace_root / "Python Project").rename(strategy_path)
-    (strategy_path / "indicators").mkdir()
-    module_config = strategy_path / "indicators" / "config.json"
-    module_config.write_text('{"period": 30}', encoding="utf-8")
-    (strategy_path / "indicators" / "trend_helper.py").write_text("# helper", encoding="utf-8")
-    nested_path = strategy_path / "Nested"
-    container.project_manager.create_new_project(nested_path, QCLanguage.Python)
-    (nested_path / "main.py").write_text("# nested", encoding="utf-8")
-
-    if push_from_subfolder:
-        os.chdir(strategy_path.parent)
-
-    api_client, _, uploaded_files = _create_stateful_cloud_api()
-    assert _create_push_manager(api_client, container.project_manager).push_projects([strategy_path])
-
-    cloud_id = container.project_config_manager.get_project_config(strategy_path).get("cloud-id")
-    assert set(uploaded_files[cloud_id]) == {
-        "main.py",
-        "research.ipynb",
-        "indicators/trend_helper.py",
-        "Nested/main.py",
-    }
-    assert module_config.read_text(encoding="utf-8") == '{"period": 30}'
 
 

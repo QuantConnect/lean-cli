@@ -292,20 +292,6 @@ class PushManager:
         :param project: the local project to push the files of
         """
         paths = self._project_manager.get_source_files(project)
-        if project.resolve() == Path.cwd().resolve():
-            nested_project_dirs: Dict[Path, bool] = {}
-            filtered_paths = []
-            for path in paths:
-                subdir = project
-                for part in path.relative_to(project).parts[:-1]:
-                    subdir = subdir / part
-                    if subdir not in nested_project_dirs:
-                        nested_project_dirs[subdir] = self._project_config_manager.is_project_directory(subdir)
-                    if nested_project_dirs[subdir]:
-                        break
-                else:
-                    filtered_paths.append(path)
-            paths = filtered_paths
         if encryption_key:
             from lean.components.util.encryption_helper import get_appropriate_files_from_local_project
             organization_id = self._organization_manager.try_get_working_organization_id()
