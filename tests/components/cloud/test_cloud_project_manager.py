@@ -495,3 +495,33 @@ def test_get_cloud_project_and_local_path_pushes_current_nested_project_given_by
     assert kwargs["name"] == "Folder/Strategy"
     assert {"name": "main.py", "content": "# local edit"} in kwargs["files"]
 
+
+def test_get_cloud_project_and_local_path_pushes_renamed_symlinked_project_given_by_id() -> None:
+    create_fake_lean_cli_directory()
+
+    source_checkout = Path.cwd().parent / "source-checkout"
+    (Path.cwd() / "Python Project").rename(source_checkout)
+    initial_link = Path.cwd() / "LinkRenamed"
+    initial_link.symlink_to(Path("..") / "source-checkout", target_is_directory=True)
+    updated_link = Path.cwd() / "LinkUpdated"
+    initial_link.rename(updated_link)
+    (updated_link / "main.py").write_text("# edited through symlink", encoding="utf-8")
+
+    cloud_project = create_api_project(20, "LinkRenamed")
+
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [cloud_project]
+    api_client.projects.get.return_value = cloud_project
+
+    initialize_container(api_client_to_use=api_client)
+    container.project_config_manager.get_project_config(updated_link).set("cloud-id", 20)
+
+    assert container.cloud_project_manager.get_cloud_project_and_local_path("20", push=True) == \
+           (cloud_project, updated_link)
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_called_once()
+    args, kwargs = api_client.projects.update.call_args
+    assert args[0] == 20
+    assert kwargs["name"] == "LinkUpdated"
+    assert {"name": "main.py", "content": "# edited through symlink"} in kwargs["files"]
+

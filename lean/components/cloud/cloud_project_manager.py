@@ -108,11 +108,8 @@ class CloudProjectManager:
                     # The local directory may have been renamed or be the current directory, so we look for it by its cloud id
                     # The push can name the current directory or a project under it, so only those can be pushed
                     renamed_path = self._project_manager.try_get_project_path_by_cloud_id(cloud_project.projectId)
-                    if renamed_path:
-                        cwd = Path.cwd().resolve()
-                        resolved_renamed_path = renamed_path.resolve()
-                        if resolved_renamed_path == cwd or cwd in resolved_renamed_path.parents:
-                            local_path = renamed_path
+                    if renamed_path and (renamed_path == Path.cwd() or Path.cwd() in renamed_path.parents):
+                        local_path = renamed_path
                 if local_path.exists():
                     if not self._push_manager.push_projects([local_path]):
                         raise PushFailedError(input)
