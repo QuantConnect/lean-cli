@@ -263,7 +263,8 @@ class PullManager:
                 continue
 
             # Check before updating either file, including when one already exists locally.
-            key = str(local_file_path).casefold()
+            # lower() rather than casefold(): casefold() maps 'ß' to 'ss', which file systems keep apart
+            key = str(local_file_path).lower()
             previous = names_by_path.setdefault(key, cloud_file.name)
             if previous != cloud_file.name:
                 # Case sensitivity depends on the destination volume, not just the OS.
@@ -272,8 +273,8 @@ class PullManager:
                         directory = Path(probe)
                         case_sensitive = not directory.with_name(directory.name.swapcase()).exists()
                 if not case_sensitive:
-                    raise ValueError(f"Cloud files '{previous}' and '{cloud_file.name}' conflict "
-                                     "on this case-insensitive filesystem.")
+                    raise ValueError(f"Cloud files '{previous}' and '{cloud_file.name}' differ only in case, which the "
+                                     "local filesystem can't tell apart. Rename one of them in the cloud")
 
             files_to_pull.append((cloud_file, local_file_path))
 
