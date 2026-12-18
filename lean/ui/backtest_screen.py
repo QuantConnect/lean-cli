@@ -323,12 +323,16 @@ class BacktestScreen(Screen):
         Binding("3", "show_tab('logs')", "Logs"),
     ]
 
+    # The summary can be focused to scroll it, the tabs keep the focus when the screen opens
+    AUTO_FOCUS = "Tabs"
+
     DEFAULT_CSS = """
     BacktestScreen #summary, BacktestScreen EquityChart, BacktestScreen TabbedContent {
         border: round $primary-darken-2;
     }
-    BacktestScreen #summary { height: auto; padding: 0 1; }
-    BacktestScreen EquityChart { height: 1fr; min-height: 10; }
+    /* Three rows of statistics at most, with these heights the tabs fit in a terminal of 28 lines */
+    BacktestScreen #summary { height: auto; max-height: 8; padding: 0 1; }
+    BacktestScreen EquityChart { height: 1fr; min-height: 8; }
     BacktestScreen TabbedContent { height: 1fr; min-height: 10; }
     BacktestScreen #statistics-scroll { height: 1fr; }
     """
@@ -354,7 +358,8 @@ class BacktestScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with Vertical():
-            yield Static(id="summary")
+            with VerticalScroll(id="summary"):
+                yield Static(id="summary-text")
             yield EquityChart(id="equity")
             with TabbedContent(initial="statistics"):
                 with TabPane("Statistics", id="statistics"):
@@ -505,7 +510,7 @@ class BacktestScreen(Screen):
         self._load()
 
     def _update_position(self) -> None:
-        summary = self.query_one("#summary", Static)
+        summary = self.query_one("#summary")
         summary.border_subtitle = f"{self._selected + 1}/{len(self._backtests)}  [ ] newer/older, o all" \
             if self._backtests else ""
 
@@ -707,11 +712,12 @@ class BacktestScreen(Screen):
         return status
 
     def _show_summary(self) -> None:
-        summary = self.query_one("#summary", Static)
+        summary = self.query_one("#summary")
+        text = self.query_one("#summary-text", Static)
         backtest = self.backtest
         if backtest is None:
             summary.border_title = "No backtests"
-            summary.update(Text("This project has no backtests yet. Press escape, then b or c to run one.",
+            text.update(Text("This project has no backtests yet. Press escape, then b or c to run one.",
                                 style="dim"))
             return
 
@@ -720,7 +726,7 @@ class BacktestScreen(Screen):
 
         result = self._result
         if result is None or not result.runtime_statistics:
-            summary.update(Text("Waiting for results...", style="dim"))
+            text.update(Text("Waiting for results...", style="dim"))
             return
 
         # Columns wraps the statistics that do not fit the width onto more rows
@@ -729,7 +735,7 @@ class BacktestScreen(Screen):
                          padding=(0, 3), expand=True)
         if result.runtime_error:
             banner = Group(banner, Text(result.runtime_error, style="bold red"))
-        summary.update(banner)
+        text.update(banner)
 
     def _show_chart(self) -> None:
         result = self._result
