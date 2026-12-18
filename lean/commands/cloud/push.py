@@ -24,7 +24,8 @@ from lean.models.encryption import ActionType
 @command(cls=LeanCommand)
 @option("--project",
         type=PathParameter(exists=True, file_okay=False, dir_okay=True),
-        help="Path to the local project to push (all local projects if not specified)")
+        help="Path to the local project to push. If omitted inside a project directory, pushes only that project. "
+             "Otherwise, pushes all local projects recursively under the current directory")
 @option("--encrypt",
         is_flag=True, default=False,
         help="Push your local files and encrypt them before saving on the cloud")
@@ -55,9 +56,16 @@ def push(project: Optional[Path], encrypt: Optional[bool], decrypt: Optional[boo
     if decrypt:
         encryption_action = ActionType.DECRYPT
 
+    project_config_manager = container.project_config_manager
+
     # Parse which projects need to be pushed
+    if project is None:
+        cwd = Path.cwd()
+        if (project_config_manager.is_project_directory(cwd) and
+                cwd.resolve() != container.lean_config_manager.get_cli_root_directory().resolve()):
+            project = cwd
+
     if project is not None:
-        project_config_manager = container.project_config_manager
         project_config = project_config_manager.get_project_config(project)
         if not project_config.file.exists():
             raise RuntimeError(f"'{project}' is not a Lean project")
@@ -66,9 +74,13 @@ def push(project: Optional[Path], encrypt: Optional[bool], decrypt: Optional[boo
             from lean.components.util.encryption_helper import validate_encryption_key_registered_with_cloud
             validate_encryption_key_registered_with_cloud(key, container.organization_manager, container.api_client)
 
-        push_manager.push_project(project, encryption_action, key, force)
+        all_pushed = push_manager.push_project(project, encryption_action, key, force)
     else:
         if key is not None:
             raise RuntimeError(f"Encryption key can only be specified when pushing a single project.")
-        projects_to_push = [p.parent for p in Path.cwd().rglob(PROJECT_CONFIG_FILE_NAME)]
-        push_manager.push_projects(projects_to_push, [], encryption_action, key, force)
+        projects_to_push = [p.parent for p in Path.cwd().rglob(PROJECT_CONFIG_FILE_NAME)
+                            if project_config_manager.is_project_directory(p.parent)]
+        all_pushed = push_manager.push_projects(projects_to_push, [], encryption_action, key, force)
+
+    if not all_pushed:
+        raise RuntimeError("One or more projects could not be pushed")

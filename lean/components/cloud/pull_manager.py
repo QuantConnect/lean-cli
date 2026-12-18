@@ -26,6 +26,7 @@ from lean.models.errors import RequestFailedError
 from lean.models.utils import LeanLibraryReference
 from lean.models.encryption import ActionType
 from lean.components.config.storage import safe_save
+from lean.constants import CLOUD_ASSIGNED_NAME_KEY
 
 class PullManager:
     """The PullManager class is responsible for synchronizing cloud projects to the local drive."""
@@ -199,6 +200,10 @@ class PullManager:
         project_config.set("python-venv", project.leanEnvironment)
         if encryption_key:
             project_config.set("encrypted", encryption_action == ActionType.ENCRYPT)
+            if encryption_action == ActionType.ENCRYPT:
+                project_config.set("encryption-key-path", str(encryption_key))
+            else:
+                project_config.delete("encryption-key-path")
         else:
             project_config.set('encrypted', project.encrypted)
 
@@ -206,6 +211,9 @@ class PullManager:
             project_config.set("lean-engine", project.leanVersionId)
         else:
             project_config.delete("lean-engine")
+
+        if project_config.has(CLOUD_ASSIGNED_NAME_KEY):
+            project_config.delete(CLOUD_ASSIGNED_NAME_KEY)
 
         return local_project_path
 
