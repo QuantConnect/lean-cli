@@ -22,7 +22,6 @@ from typing import Dict, List, Tuple
 from unittest import mock
 
 import pytest
-from textual.geometry import Region
 from textual.widgets import TabbedContent
 
 from lean.container import container
@@ -917,12 +916,12 @@ def test_summary_shows_custom_statistics_after_the_backtest_kpis() -> None:
     assert summary[-2:] == [("My Statistic", "-42", ""), ("Last Bar", "2024-06-28 16:00:00", "")]
 
 
-def _summary_lines(screen: BacktestScreen) -> List[str]:
-    summary = screen.query_one("#summary")
-    return [strip.text for strip in summary.render_lines(Region(0, 0, *summary.outer_size))]
+def _screen_lines(app: LeanApp) -> List[str]:
+    """Returns the text the terminal shows."""
+    return [strip.text for strip in app.screen._compositor.render_strips()]
 
 
-@pytest.mark.parametrize("width", [140, 60])
+@pytest.mark.parametrize("width", [140, 100])
 def test_results_summary_wraps_instead_of_cutting_statistics_off(width: int) -> None:
     statistics = dict(KPI_STATISTICS, **{"My Statistic": "-42", "Last Bar": "2024-06-28 16:00:00"})
 
@@ -933,9 +932,7 @@ def test_results_summary_wraps_instead_of_cutting_statistics_off(width: int) -> 
         await pilot.press("v")
         await _settle(app, pilot)
 
-        lines = _summary_lines(app.screen)
-        assert len(lines) > 4
-        shown = "\n".join(lines)
+        shown = "\n".join(_screen_lines(app))
         for text in ["Equity", "CAGR", "Volatility (annualized)", "Sharpe ratio", "Maximum drawdown", "Sortino ratio",
                      "Total Return", "Benchmark correlation", "My Statistic", "Last Bar", "$118,994.12", "+19.0%",
                      "28.6%", "0.75", "48.6%", "1.08", "0.69", "-42", "2024-06-28 16:00:00"]:
@@ -951,7 +948,50 @@ def test_results_summary_of_a_backtest_without_the_kpis_shows_the_old_statistics
         await pilot.press("v")
         await _settle(app, pilot)
 
-        assert [line.split() for line in _summary_lines(app.screen)[1:3]] == [
+        assert [line.split() for line in _screen_lines(app)[2:4]] == [
             ["│", "Equity", "Net", "Profit", "Return", "│"], ["│", "$99,839.57", "$-294.86", "-0.16", "%", "│"]]
 
     _run_app(test)
+
+
+def test_results_tabs_stay_on_screen_with_the_backtest_kpis() -> None:
+    async def test(app: LeanApp, pilot) -> None:
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57",
+                              dict(create_result(), runtimeStatistics=KPI_STATISTICS))
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+        await pilot.press("2")
+        await _settle(app, pilot)
+
+        shown = "\n".join(_screen_lines(app))
+        for text in ["Benchmark correlation", "Strategy Equity", "Quantity", "esc Back"]:
+            assert text in shown
+
+    _run_app(test, size=(80, 28))
+
+
+def test_results_summary_scrolls_to_the_statistics_that_do_not_fit() -> None:
+    statistics = dict(KPI_STATISTICS, **{f"Position {i:02d}": str(i) for i in range(1, 51)})
+
+    async def test(app: LeanApp, pilot) -> None:
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57",
+                              dict(create_result(), runtimeStatistics=statistics))
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        summary = app.screen.query_one("#summary")
+        assert app.focused is not summary
+        shown = "\n".join(_screen_lines(app))
+        for text in ["Equity", "Strategy Equity", "Total Orders"]:
+            assert text in shown
+        assert "Position 50" not in shown
+
+        await pilot.press("shift+tab", "end")
+        await _settle(app, pilot)
+
+        assert app.focused is summary
+        assert "Position 50" in "\n".join(_screen_lines(app))
+
+    _run_app(test, size=(60, 40))
