@@ -135,6 +135,13 @@ def setup_mock_api_client_and_responses() -> APIClient:
 
     responses.add(
         responses.GET,
+        "https://raw.githubusercontent.com/QuantConnect/Lean/master/Data/market-hours/market-hours.json",
+        body="",
+        status=200
+    )
+
+    responses.add(
+        responses.GET,
         "https://raw.githubusercontent.com/QuantConnect/Lean/master/Data/market-hours/market-hours-database.json",
         body="",
         status=200

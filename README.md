@@ -813,7 +813,8 @@ Usage: lean cloud push [OPTIONS]
   This command will delete cloud files which don't have a local counterpart.
 
 Options:
-  --project DIRECTORY  Path to the local project to push (all local projects if not specified)
+  --project DIRECTORY  Path to the local project to push. If omitted inside a project directory, pushes only that
+                       project. Otherwise, pushes all local projects recursively under the current directory
   --encrypt            Push your local files and encrypt them before saving on the cloud
   --decrypt            Push your local files and decrypt them before saving on the cloud
   --key FILE           Path to the encryption key to use

@@ -261,6 +261,135 @@ def test_get_entry_returns_entry_scoped_to_wildcard() -> None:
     assert len(entry.holidays) == 0
 
 
+def test_get_entry_reads_market_hours_file_if_it_exists() -> None:
+    data_dir = Path.cwd() / "data"
+    (data_dir / "market-hours" / "market-hours.json").write_text("""
+{ "3": { "markets": [] }, "2": {
+  "calendars": {
+    "cfd-fxcm": { "timeZone": "UTC-05", "days": { "closed": ["2026-12-25"] }, "hours": [ { "close": "13:00:00", "dates": ["2026-12-24"] } ] },
+    "banks": { "days": { "closed": ["2026-10-12"] } }
+  },
+  "schedules": {
+    "cfd-fxcm": [
+      { "monday-friday": [ { "start": "09:30:00", "end": "16:00:00", "state": "market" } ] },
+      { "from": "2026-12-07", "monday-friday": [ { "start": "-03:00:00", "end": "16:00:00", "state": "market" } ] }
+    ]
+  },
+  "entries": {
+    "equity": [
+      { "market": "usa", "tickers": ["[*]"], "dataTimeZone": "America/New_York", "exchangeTimeZone": "America/New_York", "schedule": "cfd-fxcm" }
+    ],
+    "cfd": [
+      {
+        "market": "fxcm",
+        "tickers": ["[*]", "xauusd"],
+        "delisted": true,
+        "dataTimeZone": "UTC-05",
+        "exchangeTimeZone": "UTC-05",
+        "calendars": ["cfd-fxcm"],
+        "bankHolidays": ["banks"],
+        "schedule": "cfd-fxcm"
+      },
+      { "market": "fxcm", "tickers": ["de30eur", "xauusd"], "dataTimeZone": "UTC", "exchangeTimeZone": "UTC", "schedule": "cfd-fxcm" },
+      { "market": "oanda", "tickers": ["au200aud"], "dataTimeZone": "UTC", "exchangeTimeZone": "UTC", "schedule": "cfd-fxcm" }
+    ],
+    "crypto": [
+      { "market": "kraken", "tickers": ["*"], "dataTimeZone": "UTC", "exchangeTimeZone": "UTC", "schedule": "cfd-fxcm" }
+    ]
+  }
+} }
+        """, encoding="utf-8")
+
+    lean_config_manager = mock.Mock()
+    lean_config_manager.get_data_directory.return_value = data_dir
+
+    market_hours_database = MarketHoursDatabase(lean_config_manager)
+    entry = market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "AU200AUD")
+
+    assert entry.dataTimeZone == "UTC-05"
+    assert entry.exchangeTimeZone == "UTC-05"
+    assert entry.market == "fxcm"
+    assert entry.tickers == ["[*]", "xauusd"]
+    assert entry.delisted
+    assert entry.calendars == ["cfd-fxcm"]
+    assert entry.bankHolidays == ["banks"]
+    assert entry.schedule == "cfd-fxcm"
+
+    # The hours of each day of the week and the holidays are only in the entries of market-hours-database.json
+    assert len(entry.monday) == 0
+    assert len(entry.holidays) == 0
+
+    # An entry is for one or more tickers of a market, and the first one is used when a ticker is defined more than once
+    assert market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "XAUUSD").dataTimeZone == "UTC-05"
+    assert market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "DE30EUR").dataTimeZone == "UTC"
+    assert not market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "DE30EUR").delisted
+    assert market_hours_database.get_entry(QCSecurityType.CFD, "oanda", "AU200AUD").tickers == ["au200aud"]
+    assert market_hours_database.get_entry(QCSecurityType.Equity, "usa", "SPY").dataTimeZone == "America/New_York"
+
+    # The wildcard is written without brackets, and it is read with them too
+    assert market_hours_database.get_entry(QCSecurityType.Crypto, "kraken", "BTCUSD").tickers == ["*"]
+
+    # A market without a wildcard has no entry for its other tickers
+    with pytest.raises(Exception):
+        market_hours_database.get_entry(QCSecurityType.CFD, "oanda", "XAUUSD")
+
+
+@pytest.mark.parametrize("entry", ['{ "tickers": ["[*]"] }', '{ "market": "fxcm" }', '{ "market": "fxcm", "tickers": "[*]" }'])
+def test_get_entry_raises_if_an_entry_has_no_market_or_tickers(entry: str) -> None:
+    data_dir = Path.cwd() / "data"
+    (data_dir / "market-hours" / "market-hours.json").write_text("""
+{ "2": { "calendars": {}, "schedules": {}, "entries": { "cfd": [ %s ] } } }
+        """ % entry, encoding="utf-8")
+
+    lean_config_manager = mock.Mock()
+    lean_config_manager.get_data_directory.return_value = data_dir
+
+    market_hours_database = MarketHoursDatabase(lean_config_manager)
+
+    with pytest.raises(ValueError, match="has an entry of 'cfd' without its market and tickers"):
+        market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "AU200AUD")
+
+
+def test_get_entry_raises_if_the_file_does_not_hold_the_version_the_cli_reads() -> None:
+    data_dir = Path.cwd() / "data"
+    (data_dir / "market-hours" / "market-hours.json").write_text("""
+{ "3": { "entries": { "Cfd-fxcm-[*]": { "dataTimeZone": "UTC", "exchangeTimeZone": "UTC" } } } }
+        """, encoding="utf-8")
+
+    lean_config_manager = mock.Mock()
+    lean_config_manager.get_data_directory.return_value = data_dir
+
+    market_hours_database = MarketHoursDatabase(lean_config_manager)
+
+    with pytest.raises(ValueError, match="holds version 3 of its format, the supported version is 2"):
+        market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "AU200AUD")
+
+
+def test_get_entry_is_not_case_sensitive() -> None:
+    data_dir = Path.cwd() / "data"
+    (data_dir / "market-hours" / "market-hours.json").write_text("""
+{ "2": {
+  "Calendars": {},
+  "Schedules": { "Weekdays": [ { "Monday-Friday": [] } ], "None": [] },
+  "Entries": {
+    "cfd": [ { "Market": "FXCM", "Tickers": ["au200aud"], "DataTimeZone": "UTC", "exchangetimezone": "utc", "Schedule": "Weekdays" } ],
+    "CFD": [ { "market": "fxcm", "tickers": ["AU200AUD"], "dataTimeZone": "UTC-05", "exchangeTimeZone": "UTC-05", "schedule": "None" } ]
+  }
+} }
+        """, encoding="utf-8")
+
+    lean_config_manager = mock.Mock()
+    lean_config_manager.get_data_directory.return_value = data_dir
+
+    market_hours_database = MarketHoursDatabase(lean_config_manager)
+    entry = market_hours_database.get_entry(QCSecurityType.CFD, "fxcm", "AU200AUD")
+
+    # The first entry is used when a ticker is defined more than once
+    assert entry.dataTimeZone == "UTC"
+    assert entry.exchangeTimeZone == "utc"
+    assert entry.schedule == "Weekdays"
+
+
 def test_get_entry_raises_if_entry_does_not_exist() -> None:
     lean_config_manager = mock.Mock()
     lean_config_manager.get_data_directory.return_value = Path.cwd() / "data"
