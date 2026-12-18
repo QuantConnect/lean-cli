@@ -147,6 +147,41 @@ def test_read_from_file_sleeps_for_the_interval_while_the_result_file_does_not_e
     sleep_mock.assert_called_with(1)
 
 
+def test_read_from_file_retries_when_the_result_is_partially_written() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        popen_mock.return_value.stdout.read.side_effect = [b'{"Success":', b'{"Success": true}']
+        popen_mock.return_value.stderr.read.return_value = b""
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=5)
+
+    assert result["success"] is True
+    assert result["error"] is None
+    sleep_mock.assert_called_once_with(1)
+
+
+def test_read_from_file_fails_when_the_result_stays_incomplete() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep"):
+        popen_mock.return_value.stdout.read.return_value = b'{"Success":'
+        popen_mock.return_value.stderr.read.return_value = b""
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
+
+    assert result["success"] is False
+    assert "command-result.json" in result["error"]
+
+
 def test_read_from_file_returns_without_sleeping_when_the_result_is_available() -> None:
     docker_manager = _create_docker_manager()
 
@@ -160,6 +195,35 @@ def test_read_from_file_returns_without_sleeping_when_the_result_is_available() 
         result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=5)
 
     assert result["success"] is True
+    sleep_mock.assert_not_called()
+
+
+def test_read_from_file_reports_the_original_error_when_docker_is_unavailable() -> None:
+    docker_manager = _create_docker_manager()
+
+    with mock.patch.object(docker_manager, "get_container_by_name", side_effect=RuntimeError("docker is not running")), \
+            mock.patch("time.sleep"):
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
+
+    assert result["success"] is False
+    assert "docker is not running" in result["error"]
+
+
+def test_read_from_file_reports_a_stopped_container_instead_of_waiting_for_the_timeout() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "exited"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=60)
+
+    assert result["success"] is False
+    assert result["container-running"] is False
+    assert "is not running" in result["error"]
+    popen_mock.assert_not_called()
     sleep_mock.assert_not_called()
 
 
@@ -264,3 +328,45 @@ def test_is_missing_permission_uses_the_sdk_default_timeout_when_docker_client_t
         assert not docker_manager.is_missing_permission()
 
     from_env_mock.assert_called_once_with()
+
+
+def _run_image_and_capture_signal_handlers(docker_manager: DockerManager, container: mock.Mock) -> dict:
+    handlers = {}
+
+    docker_client = mock.Mock()
+    docker_client.containers.run.return_value = container
+
+    with mock.patch.object(docker_manager, "image_installed", return_value=True), \
+            mock.patch.object(docker_manager, "create_network"), \
+            mock.patch.object(docker_manager, "_get_docker_client", return_value=docker_client), \
+            mock.patch("signal.signal", side_effect=lambda sig, handler: handlers.__setitem__(sig, handler)), \
+            mock.patch("sys.exit"):
+        docker_manager.run_image(DockerImage(name="quantconnect/lean", tag="latest"))
+
+    return handlers
+
+
+def test_run_image_stops_the_container_when_the_cli_is_terminated() -> None:
+    import signal
+    from time import sleep, time
+
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "exited"
+    container.attrs = {"State": {"ExitCode": 0}}
+
+    handlers = _run_image_and_capture_signal_handlers(docker_manager, container)
+
+    stop_signals = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
+    for stop_signal in stop_signals:
+        assert stop_signal in handlers
+
+    # A terminated CLI must stop the container exactly like Ctrl+C does
+    handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+    deadline = time() + 5
+    while not container.kill.called and time() < deadline:
+        sleep(0.01)
+
+    container.kill.assert_called_once()
