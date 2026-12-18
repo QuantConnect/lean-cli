@@ -330,10 +330,10 @@ class BacktestScreen(Screen):
     BacktestScreen #summary, BacktestScreen EquityChart, BacktestScreen TabbedContent {
         border: round $primary-darken-2;
     }
-    /* Three rows of statistics at most, with these heights the tabs fit in a terminal of 28 lines */
+    /* Three rows of statistics at most, with these heights the tabs fit in a terminal of 26 lines */
     BacktestScreen #summary { height: auto; max-height: 8; padding: 0 1; }
     BacktestScreen EquityChart { height: 1fr; min-height: 8; }
-    BacktestScreen TabbedContent { height: 1fr; min-height: 10; }
+    BacktestScreen TabbedContent { height: 1fr; min-height: 8; }
     BacktestScreen #statistics-scroll { height: 1fr; }
     """
 
