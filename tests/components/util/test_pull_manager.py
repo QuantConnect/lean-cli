@@ -654,3 +654,29 @@ def test_pull_files_replaces_in_project_symlink_without_overwriting_target() -> 
     pull_manager._logger.warn.assert_not_called()
 
 
+def test_pull_project_clears_cloud_assigned_name_after_relocating_project() -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Folder" / "Strategy"
+    project_path.parent.mkdir()
+    (Path.cwd() / "Python Project").rename(project_path)
+    config = container.project_config_manager.get_project_config(project_path)
+    config.set("cloud-id", 100)
+    config.set("cloud-assigned-name", {
+        "cloud-id": 100,
+        "local-name": "Folder/Strategy",
+        "cloud-name": "Folder/Strategy 1"
+    })
+
+    cloud_project = create_api_project(100, "Folder/Strategy 1")
+    api_client = mock.Mock()
+    api_client.files.get_all = mock.MagicMock(return_value=[])
+    api_client.lean.environments = mock.MagicMock(return_value=create_lean_environments())
+
+    pull_manager = _create_pull_manager(api_client, container.project_config_manager)
+    pull_manager.pull_projects([cloud_project], [cloud_project])
+
+    relocated_path = Path.cwd() / "Folder" / "Strategy 1"
+    assert relocated_path.is_dir()
+    assert not project_path.exists()
+    assert not container.project_config_manager.get_project_config(relocated_path).has("cloud-assigned-name")

@@ -65,6 +65,9 @@ DEFAULT_DATA_DIRECTORY_NAME = "data"
 # The name of the file in containing the project configuration
 PROJECT_CONFIG_FILE_NAME = "config.json"
 
+# The project config key storing a cloud-assigned name when the local directory could not be renamed to match it
+CLOUD_ASSIGNED_NAME_KEY = "cloud-assigned-name"
+
 # The default Docker image used when running the LEAN engine locally
 DEFAULT_ENGINE_IMAGE = "quantconnect/lean:latest"
 
