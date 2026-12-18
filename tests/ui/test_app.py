@@ -949,21 +949,30 @@ def test_results_summary_of_a_backtest_without_the_kpis_shows_the_old_statistics
     _run_app(test)
 
 
-def test_results_tabs_stay_on_screen_with_the_backtest_kpis() -> None:
+# The smallest terminals where the tabs fit without the KPIs, 26 lines, and one with room for the whole banner
+@pytest.mark.parametrize("size, custom_statistics", [((80, 28), 0), ((80, 27), 0), ((80, 26), 0), ((100, 26), 50)])
+def test_results_tabs_stay_on_screen_with_the_backtest_kpis(size: Tuple[int, int], custom_statistics: int) -> None:
+    statistics = dict(KPI_STATISTICS, **{f"Position {i:02d}": str(i) for i in range(1, custom_statistics + 1)})
+
     async def test(app: LeanApp, pilot) -> None:
         create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57",
-                              dict(create_result(), runtimeStatistics=KPI_STATISTICS))
+                              dict(create_result(), runtimeStatistics=statistics))
 
         await pilot.press("v")
         await _settle(app, pilot)
-        await pilot.press("2")
-        await _settle(app, pilot)
-
         shown = "\n".join(_screen_lines(app))
-        for text in ["Benchmark correlation", "Strategy Equity", "Quantity", "esc Back"]:
+        for text in ["Equity", "Strategy Equity", "Total Orders", "esc Back"]:
             assert text in shown
 
-    _run_app(test, size=(80, 28))
+        await pilot.press("2")
+        await _settle(app, pilot)
+        assert "SPY" in "\n".join(_screen_lines(app))
+
+        await pilot.press("3")
+        await _settle(app, pilot)
+        assert "Engine.Run(): start" in "\n".join(_screen_lines(app))
+
+    _run_app(test, size=size)
 
 
 def test_results_summary_scrolls_to_the_statistics_that_do_not_fit() -> None:
@@ -984,7 +993,7 @@ def test_results_summary_scrolls_to_the_statistics_that_do_not_fit() -> None:
         assert "Position 50" not in shown
 
         await pilot.press("shift+tab", "end")
-        await _settle(app, pilot)
+        await pilot.wait_for_scheduled_animations()
 
         assert app.focused is summary
         assert "Position 50" in "\n".join(_screen_lines(app))
