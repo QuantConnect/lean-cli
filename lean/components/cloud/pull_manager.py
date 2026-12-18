@@ -199,6 +199,10 @@ class PullManager:
         project_config.set("python-venv", project.leanEnvironment)
         if encryption_key:
             project_config.set("encrypted", encryption_action == ActionType.ENCRYPT)
+            if encryption_action == ActionType.ENCRYPT:
+                project_config.set("encryption-key-path", str(encryption_key))
+            else:
+                project_config.delete("encryption-key-path")
         else:
             project_config.set('encrypted', project.encrypted)
 
