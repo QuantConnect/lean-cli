@@ -37,6 +37,7 @@ class DockerManager:
         self._logger = logger
         self._temp_manager = temp_manager
         self._platform_manager = platform_manager
+        self._docker_client_kwargs = None
 
     def get_image_labels(self, image: str) -> str:
         docker_image = self._get_docker_client().images.get(image)
@@ -96,7 +97,9 @@ class DockerManager:
         :param kwargs: the kwargs to forward to docker.containers.run
         :return: True if the command in the container exited successfully, False if not
         """
-        from signal import signal, SIGINT, Signals
+        import signal as signals
+        from signal import signal, SIGINT, SIGTERM, Signals
+        SIGHUP = getattr(signals, "SIGHUP", None)
         from platform import node
         from sys import stdout, exit
         from threading import Thread
@@ -224,7 +227,8 @@ class DockerManager:
                 self._temp_manager.delete_temporary_directories()
                 exit(1)
 
-        # Kill the container on Ctrl+C
+        # Kill the container on Ctrl+C, and when the CLI itself is terminated (SIGTERM, or SIGHUP when the
+        # terminal or SSH session closes), so the container never keeps running without the CLI
         def signal_handler(sig: Signals, frame: FrameType) -> None:
             nonlocal force_kill_next
             if not graceful_stop or force_kill_next or kwargs["stop_signal"] == "SIGKILL":
@@ -239,7 +243,9 @@ class DockerManager:
             kill_thread.daemon = True
             kill_thread.start()
 
-        signal(SIGINT, signal_handler)
+        # SIGHUP does not exist on Windows
+        for stop_signal in [SIGINT, SIGTERM] + ([SIGHUP] if SIGHUP is not None else []):
+            signal(stop_signal, signal_handler)
 
         # container.logs() is blocking, we run it on a separate thread so the SIGINT handler works properly
         # If we run this code on the current thread, SIGINT won't be triggered on Windows when Ctrl+C is triggered
@@ -475,7 +481,7 @@ class DockerManager:
         """
         try:
             from docker import from_env
-            from_env()
+            from_env(**self._get_docker_client_kwargs())
         except Exception as exception:
             return "Permission denied" in str(exception)
         return False
@@ -490,6 +496,7 @@ class DockerManager:
         """
         from subprocess import run, CalledProcessError
         from json import dumps
+        from shlex import quote
 
         docker_container = self.get_container_by_name(docker_container_name)
         if docker_container is None:
@@ -498,13 +505,16 @@ class DockerManager:
             raise ValueError(f"Container {docker_container_name} is not running")
 
         data = dumps(data, cls=DecimalEncoder)
+        # The container's shell must take the data literally, even when it contains quotes, $ or backticks
         command = ["docker", "exec", docker_container_name, "bash", "-c",
-                   f"echo '{data}' > {docker_file.as_posix()}"]
+                   f"echo {quote(data)} > {quote(docker_file.as_posix())}"]
         # No shell=True so the host shell does not replace $type with an empty value
         try:
-            run(command, check=True)
+            run(command, check=True, capture_output=True)
         except CalledProcessError as exception:
-            raise ValueError(f"Failed to write to {docker_file.name}: {exception.output.decode('utf-8')}")
+            # stderr carries Docker's diagnostic; either stream may be empty or None
+            diagnostic = b"".join(stream for stream in (exception.stderr, exception.output) if stream)
+            raise ValueError(f"Failed to write to {docker_file.name}: {diagnostic.decode('utf-8', errors='replace').strip()}")
         except Exception as e:
             raise ValueError(f"Failed to write to {docker_file.name}: {e}")
 
@@ -518,35 +528,44 @@ class DockerManager:
             timeout: The timeout to wait for the file.
         """
         from json import loads
+        from shlex import quote
         from subprocess import Popen, PIPE, CalledProcessError
         from time import sleep, time
 
-        command = ["docker", "exec", docker_container_name, "bash", "-c", f"cat {docker_file.as_posix()}"]
+        command = ["docker", "exec", docker_container_name, "bash", "-c", f"cat {quote(docker_file.as_posix())}"]
         start = time()
         success = False
         error_message = None
         container_running = True
         while time() - start < timeout:
+            p = None
             try:
                 docker_container = self.get_container_by_name(docker_container_name)
                 if docker_container is None:
                     error_message = f"Container {docker_container_name} does not exist"
                     container_running = False
                     break
+                if docker_container.status != "running":
+                    error_message = f"Container {docker_container_name} is not running"
+                    container_running = False
+                    break
                 p = Popen(command, stdin=PIPE, stdout=PIPE, stderr=PIPE)
                 output = p.stdout.read().decode('utf-8')
                 if output is not None and output != "":
+                    # Lean may still be writing the file, incomplete JSON raises and is read again
+                    result = loads(output)
+                    error_message = None
                     success = True
                     break
+                sleep(interval)
             except CalledProcessError as exception:
-                error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {p.stderr.read().decode('utf-8')}"
+                error_message = f"Failed to read result from docker file {docker_file.name}: {exception.output.decode('utf-8')} {p.stderr.read().decode('utf-8') if p is not None else ''}"
                 sleep(interval)
             except Exception as e:
-                error_message = f"Failed to read result from docker file {docker_file.name}: {e} {p.stderr.read().decode('utf-8')}"
+                error_message = f"Failed to read result from docker file {docker_file.name}: {e} {p.stderr.read().decode('utf-8') if p is not None else ''}"
                 sleep(interval)
 
         if success:
-            result = loads(output)
             success = result["Success"]
             if success is False:
                 error_message = "Rejected by Lean. Possible arguments error. Please check your logs and try again."
@@ -562,6 +581,27 @@ class DockerManager:
         }
 
 
+    def _get_docker_client_kwargs(self) -> Dict[str, Any]:
+        """Returns the arguments to create Docker clients with, read from the environment on first use.
+
+        DOCKER_CLIENT_TIMEOUT, the variable Docker Compose uses too, sets the client timeout in seconds.
+
+        :return: the keyword arguments to pass to docker.from_env
+        """
+        if self._docker_client_kwargs is not None:
+            return self._docker_client_kwargs
+
+        from os import environ
+
+        self._docker_client_kwargs = {}
+        timeout = environ.get("DOCKER_CLIENT_TIMEOUT", "").strip()
+        if timeout.isdecimal() and int(timeout) > 0:
+            self._docker_client_kwargs["timeout"] = int(timeout)
+        elif timeout != "":
+            self._logger.warn(f"Ignoring DOCKER_CLIENT_TIMEOUT='{timeout}', it must be a positive whole number of "
+                              f"seconds, using the default Docker client timeout instead")
+        return self._docker_client_kwargs
+
     def _get_docker_client(self):
         """Creates a DockerClient instance.
 
@@ -574,7 +614,7 @@ class DockerManager:
 
         try:
             from docker import from_env
-            docker_client = from_env()
+            docker_client = from_env(**self._get_docker_client_kwargs())
         except Exception:
             raise error
 

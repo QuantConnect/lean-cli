@@ -25,6 +25,9 @@ CUSTOM_RESEARCH = "lean-cli/research"
 DEFAULT_LEAN_PYTHON_VERSION = "3.11"
 DEFAULT_LEAN_STRICT_PYTHON_VERSION = f"{DEFAULT_LEAN_PYTHON_VERSION}.11"
 DEFAULT_LEAN_DOTNET_FRAMEWORK = "net9.0"
+# The framework of a new C# project's csproj when the engine image isn't available locally to read it from:
+# the one current QuantConnect.Lean packages target, so the csproj restores
+NEW_CSHARP_PROJECT_DOTNET_FRAMEWORK = "net10.0"
 
 # Label name used in Docker containers to specify the version of Lean being used
 CONTAINER_LABEL_LEAN_VERSION_NAME = "lean_version"
@@ -61,6 +64,9 @@ DEFAULT_DATA_DIRECTORY_NAME = "data"
 
 # The name of the file in containing the project configuration
 PROJECT_CONFIG_FILE_NAME = "config.json"
+
+# The project config key storing a cloud-assigned name when the local directory could not be renamed to match it
+CLOUD_ASSIGNED_NAME_KEY = "cloud-assigned-name"
 
 # The default Docker image used when running the LEAN engine locally
 DEFAULT_ENGINE_IMAGE = "quantconnect/lean:latest"
