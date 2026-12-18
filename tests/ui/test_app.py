@@ -17,8 +17,10 @@ import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Tuple
 from unittest import mock
 
+import pytest
 from textual.widgets import TabbedContent
 
 from lean.container import container
@@ -26,7 +28,7 @@ from lean.ui import app as ui_app
 from lean.ui import backtest_screen
 from lean.ui.actions import ACTIONS, CommandProcess, format_command, parse_cloud_backtest_url
 from lean.ui.app import ConfirmScreen, LeanApp, ProjectTable
-from lean.ui.backtest_screen import BacktestPicker, BacktestScreen, LiveRun
+from lean.ui.backtest_screen import BacktestPicker, BacktestScreen, LiveRun, summary_statistics
 from lean.ui.projects import UIProject, discover_local_projects, filter_projects, merge_cloud_projects
 from tests.test_helpers import create_api_project, create_fake_lean_cli_directory
 from lean.ui.results import CloudBacktest, LocalBacktest, PendingCloudBacktest
@@ -200,7 +202,7 @@ def test_command_process_wait_kills_a_command_that_does_not_stop() -> None:
     popen.return_value.kill.assert_called_once()
 
 
-def _run_app(test, logged_in: bool = False) -> None:
+def _run_app(test, logged_in: bool = False, size: Tuple[int, int] = (140, 40)) -> None:
     """Runs a test coroutine against the app with the fake Lean CLI directory and no cloud projects."""
     create_fake_lean_cli_directory()
 
@@ -208,7 +210,7 @@ def _run_app(test, logged_in: bool = False) -> None:
         with mock.patch.object(ui_app, "is_logged_in", return_value=logged_in), \
                 mock.patch.object(ui_app, "fetch_cloud_projects", return_value=[]):
             app = LeanApp(Path.cwd(), Path.cwd() / "data")
-            async with app.run_test(size=(140, 40)) as pilot:
+            async with app.run_test(size=size) as pilot:
                 await _settle(app, pilot)
                 await test(app, pilot)
 
@@ -835,3 +837,185 @@ def test_orders_of_a_running_cloud_backtest_ignore_the_length_without_orders() -
         assert _orders_label(screen) == "Orders (none yet)"
 
     _run_app(test, logged_in=True)
+
+
+KPI_STATISTICS = {"Equity": "$118,994.12", "Fees": "-$12.50", "Holdings": "$50,000.00", "Net Profit": "$18,994.12",
+                  "Probabilistic Sharpe Ratio": "41.2%", "Return": "18.99 %", "Unrealized": "$1,200.00",
+                  "Volume": "$250,000.00", "Compounding Annual Return": "19.023%",
+                  "Annual Standard Deviation": "0.286", "Sharpe Ratio": "0.754", "Drawdown": "48.600%",
+                  "Sortino Ratio": "1.081", "Benchmark Correlation": "0.694"}
+
+
+def _summary(statistics: Dict[str, str]) -> List[Tuple[str, str, str]]:
+    return [(label, value.plain, str(value.style)) for label, value in summary_statistics(statistics)]
+
+
+def test_summary_shows_the_backtest_kpis_in_order() -> None:
+    assert _summary(KPI_STATISTICS) == [("Equity", "$118,994.12", ""),
+                                        ("CAGR", "+19.0%", "green"),
+                                        ("Volatility (annualized)", "28.6%", ""),
+                                        ("Sharpe ratio", "0.75", "green"),
+                                        ("Maximum drawdown", "48.6%", ""),
+                                        ("Sortino ratio", "1.08", "green"),
+                                        ("Total Return", "+19.0%", "green"),
+                                        ("Benchmark correlation", "0.69", "")]
+
+
+@pytest.mark.parametrize("key, value, expected", [
+    ("Compounding Annual Return", "-4.21%", ("CAGR", "-4.2%", "red")),
+    ("Compounding Annual Return", "0%", ("CAGR", "0.0%", "")),
+    ("Compounding Annual Return", "-0.04%", ("CAGR", "0.0%", "")),
+    ("Compounding Annual Return", "0.04%", ("CAGR", "0.0%", "")),
+    ("Compounding Annual Return", "1,234.56%", ("CAGR", "+1234.6%", "green")),
+    ("Annual Standard Deviation", "0", ("Volatility (annualized)", "0.0%", "")),
+    ("Annual Standard Deviation", "1.2345", ("Volatility (annualized)", "123.5%", "")),
+    ("Sharpe Ratio", "-0.351", ("Sharpe ratio", "-0.35", "red")),
+    ("Sharpe Ratio", "-0.004", ("Sharpe ratio", "0.00", "")),
+    ("Sharpe Ratio", "0", ("Sharpe ratio", "0.00", "")),
+    ("Drawdown", "-48.6%", ("Maximum drawdown", "-48.6%", "")),
+    ("Drawdown", "-0.04%", ("Maximum drawdown", "0.0%", "")),
+    ("Sortino Ratio", "-1.5", ("Sortino ratio", "-1.50", "red")),
+    ("Return", "-5.04 %", ("Total Return", "-5.0%", "red")),
+    ("Return", "0.00 %", ("Total Return", "0.0%", "")),
+    ("Benchmark Correlation", "-0.351", ("Benchmark correlation", "-0.35", "")),
+    ("Benchmark Correlation", "1", ("Benchmark correlation", "1.00", "")),
+    ("Sharpe Ratio", "N/A", ("Sharpe ratio", "N/A", "")),
+    ("Sharpe Ratio", "", ("Sharpe ratio", "", "")),
+    ("Sharpe Ratio", "NaN", ("Sharpe ratio", "NaN", "")),
+    ("Sortino Ratio", "Infinity", ("Sortino ratio", "Infinity", "")),
+])
+def test_summary_formats_and_colors_a_backtest_kpi(key: str, value: str, expected: Tuple[str, str, str]) -> None:
+    assert expected in _summary(dict(KPI_STATISTICS, **{key: value}))
+
+
+def test_summary_of_a_backtest_without_the_kpis_shows_the_old_statistics() -> None:
+    statistics = {key: value for key, value in KPI_STATISTICS.items() if key != "Benchmark Correlation"}
+    statistics["My Statistic"] = "42"
+
+    assert _summary(statistics) == [("Equity", "$118,994.12", ""),
+                                    ("Net Profit", "$18,994.12", "green"),
+                                    ("Return", "18.99 %", "green"),
+                                    ("PSR", "41.2%", ""),
+                                    ("Unrealized", "$1,200.00", "green"),
+                                    ("Holdings", "$50,000.00", ""),
+                                    ("Fees", "-$12.50", ""),
+                                    ("Volume", "$250,000.00", "")]
+
+
+def test_summary_shows_custom_statistics_after_the_backtest_kpis() -> None:
+    summary = _summary(dict(KPI_STATISTICS, **{"My Statistic": "-42", "Last Bar": "2024-06-28 16:00:00"}))
+
+    assert [label for label, _, _ in summary] == ["Equity", "CAGR", "Volatility (annualized)", "Sharpe ratio",
+                                                  "Maximum drawdown", "Sortino ratio", "Total Return",
+                                                  "Benchmark correlation", "My Statistic", "Last Bar"]
+    assert summary[-2:] == [("My Statistic", "-42", ""), ("Last Bar", "2024-06-28 16:00:00", "")]
+
+
+def _screen_lines(app: LeanApp) -> List[str]:
+    """Returns the text the terminal shows."""
+    return [strip.text for strip in app.screen._compositor.render_strips()]
+
+
+@pytest.mark.parametrize("width", [140, 100])
+def test_results_summary_wraps_instead_of_cutting_statistics_off(width: int) -> None:
+    statistics = dict(KPI_STATISTICS, **{"My Statistic": "-42", "Last Bar": "2024-06-28 16:00:00"})
+
+    async def test(app: LeanApp, pilot) -> None:
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57",
+                              dict(create_result(), runtimeStatistics=statistics))
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        shown = "\n".join(_screen_lines(app))
+        for text in ["Equity", "CAGR", "Volatility (annualized)", "Sharpe ratio", "Maximum drawdown", "Sortino ratio",
+                     "Total Return", "Benchmark correlation", "My Statistic", "Last Bar", "$118,994.12", "+19.0%",
+                     "28.6%", "0.75", "48.6%", "1.08", "0.69", "-42", "2024-06-28 16:00:00"]:
+            assert text in shown
+
+    _run_app(test, size=(width, 40))
+
+
+def test_results_summary_of_a_backtest_without_the_kpis_shows_the_old_statistics() -> None:
+    async def test(app: LeanApp, pilot) -> None:
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57", create_result())
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        assert [line.split() for line in _screen_lines(app)[2:4]] == [
+            ["│", "Equity", "Net", "Profit", "Return", "│"], ["│", "$99,839.57", "$-294.86", "-0.16", "%", "│"]]
+
+    _run_app(test)
+
+
+# The smallest terminals where the tabs fit without the KPIs, 26 lines, and one with room for the whole banner
+@pytest.mark.parametrize("size, custom_statistics", [((80, 28), 0), ((80, 27), 0), ((80, 26), 0), ((100, 26), 50)])
+def test_results_tabs_stay_on_screen_with_the_backtest_kpis(size: Tuple[int, int], custom_statistics: int) -> None:
+    statistics = dict(KPI_STATISTICS, **{f"Position {i:02d}": str(i) for i in range(1, custom_statistics + 1)})
+
+    async def test(app: LeanApp, pilot) -> None:
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57",
+                              dict(create_result(), runtimeStatistics=statistics))
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+        shown = "\n".join(_screen_lines(app))
+        for text in ["Equity", "Strategy Equity", "Total Orders", "esc Back"]:
+            assert text in shown
+
+        await pilot.press("2")
+        await _settle(app, pilot)
+        assert "SPY" in "\n".join(_screen_lines(app))
+
+        await pilot.press("3")
+        await _settle(app, pilot)
+        assert "Engine.Run(): start" in "\n".join(_screen_lines(app))
+
+    _run_app(test, size=size)
+
+
+def test_results_show_the_runtime_error_when_the_statistics_fill_the_summary() -> None:
+    error = "Runtime Error: Trying to perform a summation, subtraction, multiplication or division between " \
+            "'NoneType' and 'int' objects throws a TypeError exception in main.py: line 42"
+
+    async def test(app: LeanApp, pilot) -> None:
+        result = dict(create_result(), runtimeStatistics=dict(KPI_STATISTICS, **{"My Statistic": "-42", "Positions": "3"}))
+        result["state"] = {"Status": "RuntimeError", "RuntimeError": error}
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57", result)
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        shown = " ".join(" ".join(_screen_lines(app)).split())
+        for text in ["Runtime Error: Trying to perform", "in main.py: line 42", "Equity", "Strategy Equity",
+                     "Total Orders", "esc Back"]:
+            assert text in shown
+
+    _run_app(test, size=(80, 26))
+
+
+def test_results_summary_scrolls_to_the_statistics_that_do_not_fit() -> None:
+    statistics = dict(KPI_STATISTICS, **{f"Position {i:02d}": str(i) for i in range(1, 51)})
+
+    async def test(app: LeanApp, pilot) -> None:
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57",
+                              dict(create_result(), runtimeStatistics=statistics))
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        summary = app.screen.query_one("#summary")
+        assert app.focused is not summary
+        shown = "\n".join(_screen_lines(app))
+        for text in ["Equity", "Strategy Equity", "Total Orders"]:
+            assert text in shown
+        assert "Position 50" not in shown
+
+        await pilot.press("shift+tab", "end")
+        await pilot.wait_for_scheduled_animations()
+
+        assert app.focused is summary
+        assert "Position 50" in "\n".join(_screen_lines(app))
+
+    _run_app(test, size=(60, 40))

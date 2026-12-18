@@ -13,8 +13,11 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Tuple
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Dict, List, Optional, Sequence, Tuple
 
+from rich.columns import Columns
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual import on, work
@@ -38,9 +41,37 @@ from lean.ui.ticks import format_value_ticks, time_ticks, value_ticks
 # Most equity charts are a few hundred points, this keeps rendering fast for long high resolution backtests
 MAX_PLOT_POINTS = 2000
 
-# Runtime statistics shown above the chart, in the order the QuantConnect UI shows them
+# Runtime statistics shown above the chart of a backtest of an older LEAN version, which lacks the KPIs
 SUMMARY_STATISTICS = ["Equity", "Net Profit", "Return", "Probabilistic Sharpe Ratio", "Unrealized", "Holdings",
                       "Fees", "Volume"]
+
+
+@dataclass(frozen=True)
+class SummaryKpi:
+    """How a runtime statistic is shown above the chart.
+
+    The format is raw, decimal, percent, signed-percent or ratio-percent, where a ratio is multiplied by 100.
+    """
+
+    key: str
+    label: str
+    format: str = "raw"
+    decimals: int = 2
+    signed: bool = False
+
+
+# Runtime statistics shown above the chart, in the order the QuantConnect UI shows them
+SUMMARY_KPIS = [SummaryKpi("Equity", "Equity"),
+                SummaryKpi("Compounding Annual Return", "CAGR", "signed-percent", 1, signed=True),
+                SummaryKpi("Annual Standard Deviation", "Volatility (annualized)", "ratio-percent", 1),
+                SummaryKpi("Sharpe Ratio", "Sharpe ratio", "decimal", signed=True),
+                SummaryKpi("Drawdown", "Maximum drawdown", "percent", 1),
+                SummaryKpi("Sortino Ratio", "Sortino ratio", "decimal", signed=True),
+                SummaryKpi("Return", "Total Return", "signed-percent", 1, signed=True),
+                SummaryKpi("Benchmark Correlation", "Benchmark correlation", "decimal")]
+
+# Built-in runtime statistics the KPIs replace, anything else is a statistic the algorithm set
+REPLACED_STATISTICS = {"Fees", "Holdings", "Net Profit", "Probabilistic Sharpe Ratio", "Unrealized", "Volume"}
 
 # The next page of orders loads when the cursor or the scroll position is this many rows from the end
 ORDERS_LOAD_MARGIN = 20
@@ -65,6 +96,41 @@ def _style_statistic(name: str, value: str) -> Text:
     if name in SIGNED_STATISTICS and value:
         return Text(value, style="red" if value.lstrip("$").startswith("-") else "green")
     return Text(value)
+
+
+def _format_kpi(kpi: SummaryKpi, value: str) -> Text:
+    if kpi.format == "raw":
+        return Text(value)
+    try:
+        number = Decimal(value.replace(",", "").strip().removesuffix("%").strip())
+        if not number.is_finite():
+            return Text(value)
+        if kpi.format == "ratio-percent":
+            number *= 100
+        number = number.quantize(Decimal(1).scaleb(-kpi.decimals), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return Text(value)
+
+    # A value that rounds to zero is shown without a sign or a color
+    number = abs(number) if number == 0 else number
+    text = f"{number:+}" if kpi.format == "signed-percent" and number > 0 else f"{number}"
+    if kpi.format != "decimal":
+        text += "%"
+    if not kpi.signed or number == 0:
+        return Text(text)
+    return Text(text, style="green" if number > 0 else "red")
+
+
+def summary_statistics(statistics: Dict[str, str]) -> List[Tuple[str, Text]]:
+    """Returns the label and the value of the runtime statistics to show above the chart, in order."""
+    if any(kpi.key not in statistics for kpi in SUMMARY_KPIS):
+        # Backtests of older LEAN versions do not have the KPIs
+        return [("PSR" if name == "Probabilistic Sharpe Ratio" else name, _style_statistic(name, statistics[name]))
+                for name in SUMMARY_STATISTICS if name in statistics]
+
+    hidden = REPLACED_STATISTICS.union(kpi.key for kpi in SUMMARY_KPIS)
+    return [(kpi.label, _format_kpi(kpi, statistics[kpi.key])) for kpi in SUMMARY_KPIS] + \
+        [(name, Text(value)) for name, value in statistics.items() if name not in hidden]
 
 
 def _format_created(source: BacktestSource) -> str:
@@ -257,13 +323,17 @@ class BacktestScreen(Screen):
         Binding("3", "show_tab('logs')", "Logs"),
     ]
 
+    # The summary can be focused to scroll it, the tabs keep the focus when the screen opens
+    AUTO_FOCUS = "Tabs"
+
     DEFAULT_CSS = """
     BacktestScreen #summary, BacktestScreen EquityChart, BacktestScreen TabbedContent {
         border: round $primary-darken-2;
     }
-    BacktestScreen #summary { height: auto; padding: 0 1; }
-    BacktestScreen EquityChart { height: 1fr; min-height: 10; }
-    BacktestScreen TabbedContent { height: 1fr; min-height: 10; }
+    /* Three rows of statistics at most, with these heights the tabs fit in a terminal of 26 lines */
+    BacktestScreen #summary { height: auto; max-height: 8; padding: 0 1; }
+    BacktestScreen EquityChart { height: 1fr; min-height: 8; }
+    BacktestScreen TabbedContent { height: 1fr; min-height: 8; }
     BacktestScreen #statistics-scroll { height: 1fr; }
     """
 
@@ -288,7 +358,8 @@ class BacktestScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with Vertical():
-            yield Static(id="summary")
+            with VerticalScroll(id="summary"):
+                yield Static(id="summary-text")
             yield EquityChart(id="equity")
             with TabbedContent(initial="statistics"):
                 with TabPane("Statistics", id="statistics"):
@@ -439,7 +510,7 @@ class BacktestScreen(Screen):
         self._load()
 
     def _update_position(self) -> None:
-        summary = self.query_one("#summary", Static)
+        summary = self.query_one("#summary")
         summary.border_subtitle = f"{self._selected + 1}/{len(self._backtests)}  [ ] newer/older, o all" \
             if self._backtests else ""
 
@@ -641,11 +712,12 @@ class BacktestScreen(Screen):
         return status
 
     def _show_summary(self) -> None:
-        summary = self.query_one("#summary", Static)
+        summary = self.query_one("#summary")
+        text = self.query_one("#summary-text", Static)
         backtest = self.backtest
         if backtest is None:
             summary.border_title = "No backtests"
-            summary.update(Text("This project has no backtests yet. Press escape, then b or c to run one.",
+            text.update(Text("This project has no backtests yet. Press escape, then b or c to run one.",
                                 style="dim"))
             return
 
@@ -654,18 +726,17 @@ class BacktestScreen(Screen):
 
         result = self._result
         if result is None or not result.runtime_statistics:
-            summary.update(Text("Waiting for results...", style="dim"))
+            text.update(Text("Waiting for results...", style="dim"))
             return
 
-        grid = Table.grid(padding=(0, 3), expand=True)
-        names = [n for n in SUMMARY_STATISTICS if n in result.runtime_statistics]
-        for _ in names:
-            grid.add_column()
-        grid.add_row(*[Text("PSR" if n == "Probabilistic Sharpe Ratio" else n, style="dim") for n in names])
-        grid.add_row(*[_style_statistic(n, result.runtime_statistics[n]) for n in names])
+        # Columns wraps the statistics that do not fit the width onto more rows
+        banner = Columns([Text.assemble((label, "dim"), "\n", value)
+                          for label, value in summary_statistics(result.runtime_statistics)],
+                         padding=(0, 3), expand=True)
         if result.runtime_error:
-            grid.add_row(Text(result.runtime_error, style="bold red"))
-        summary.update(grid)
+            # The error goes first, the statistics below it can be scrolled to
+            banner = Group(Text(result.runtime_error, style="bold red"), banner)
+        text.update(banner)
 
     def _show_chart(self) -> None:
         result = self._result
