@@ -12,6 +12,7 @@
 # limitations under the License.
 
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -55,6 +56,32 @@ def test_write_to_file_does_not_let_the_host_shell_expand_the_payload() -> None:
     # $type must reach the container untouched (raw JSON: real double quotes, no backslash escaping)
     assert '"$type"' in echo_command
     assert "\\" not in echo_command
+
+
+def _write_with_failed_docker(error: subprocess.CalledProcessError) -> str:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.run", side_effect=error):
+        with pytest.raises(ValueError) as excinfo:
+            docker_manager.write_to_file("my-container", Path("command.json"), {"Tag": "sample"})
+
+    return str(excinfo.value)
+
+
+def test_write_to_file_raises_value_error_when_docker_fails_without_output() -> None:
+    message = _write_with_failed_docker(subprocess.CalledProcessError(1, ["docker", "exec"]))
+
+    assert message.startswith("Failed to write to command.json")
+
+
+def test_write_to_file_includes_docker_diagnostic_when_docker_fails() -> None:
+    error = subprocess.CalledProcessError(1, ["docker", "exec"], output=b"", stderr=b"container is not running")
+
+    assert "container is not running" in _write_with_failed_docker(error)
 
 
 def test_write_to_file_does_not_let_the_container_shell_interpret_the_payload(fs: FakeFilesystem) -> None:
@@ -101,6 +128,103 @@ def test_read_from_file_does_not_let_the_container_shell_interpret_the_file_name
     assert command[:5] == ["docker", "exec", "my-container", "bash", "-c"]
 
     assert run_bash_recording_calls(fs, [command[5]], ["cat"]) == [["cat", file_name]]
+
+
+def test_read_from_file_sleeps_for_the_interval_while_the_result_file_does_not_exist_yet() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        popen_mock.return_value.stdout.read.return_value = b""
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
+
+    assert result["success"] is False
+    assert sleep_mock.call_count > 0
+    sleep_mock.assert_called_with(1)
+
+
+def test_read_from_file_retries_when_the_result_is_partially_written() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        popen_mock.return_value.stdout.read.side_effect = [b'{"Success":', b'{"Success": true}']
+        popen_mock.return_value.stderr.read.return_value = b""
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=5)
+
+    assert result["success"] is True
+    assert result["error"] is None
+    sleep_mock.assert_called_once_with(1)
+
+
+def test_read_from_file_fails_when_the_result_stays_incomplete() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep"):
+        popen_mock.return_value.stdout.read.return_value = b'{"Success":'
+        popen_mock.return_value.stderr.read.return_value = b""
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
+
+    assert result["success"] is False
+    assert "command-result.json" in result["error"]
+
+
+def test_read_from_file_returns_without_sleeping_when_the_result_is_available() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "running"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        popen_mock.return_value.stdout.read.return_value = b'{"Success": true}'
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=5)
+
+    assert result["success"] is True
+    sleep_mock.assert_not_called()
+
+
+def test_read_from_file_reports_the_original_error_when_docker_is_unavailable() -> None:
+    docker_manager = _create_docker_manager()
+
+    with mock.patch.object(docker_manager, "get_container_by_name", side_effect=RuntimeError("docker is not running")), \
+            mock.patch("time.sleep"):
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=0.05)
+
+    assert result["success"] is False
+    assert "docker is not running" in result["error"]
+
+
+def test_read_from_file_reports_a_stopped_container_instead_of_waiting_for_the_timeout() -> None:
+    docker_manager = _create_docker_manager()
+
+    container = mock.Mock()
+    container.status = "exited"
+
+    with mock.patch.object(docker_manager, "get_container_by_name", return_value=container), \
+            mock.patch("subprocess.Popen") as popen_mock, \
+            mock.patch("time.sleep") as sleep_mock:
+        result = docker_manager.read_from_file("my-container", Path("command-result.json"), interval=1, timeout=60)
+
+    assert result["success"] is False
+    assert result["container-running"] is False
+    assert "is not running" in result["error"]
+    popen_mock.assert_not_called()
+    sleep_mock.assert_not_called()
 
 
 def test_get_image_label_returns_the_label_of_the_image() -> None:

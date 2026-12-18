@@ -245,8 +245,8 @@ class ProjectManager:
         :param cloud_id: the cloud project id to get the project path of
         :param local_id: the cloud project local id to get the project path of
         :param allow_corrupted: true if a corrupted path can be used
-        :param source_path: when given together with a local id, only this directory can be matched by local id,
-                            because a copied project can share the local id of another directory
+        :param source_path: when given, only this directory can be matched by cloud id or local id,
+                            because a copied project can share the ids of another directory
         :return: the path to the local project directory
         """
 
@@ -267,7 +267,11 @@ class ProjectManager:
             if not current_path.exists():
                 return current_path
 
-            if cloud_id is not None:
+            # another directory can't match when source_path is given, so don't open its config:
+            # reading an unparseable config deletes it
+            is_source = source_path is None or current_path == source_path
+
+            if cloud_id is not None and is_source:
                 current_project_config = self._project_config_manager.get_project_config(current_path)
                 if current_project_config.is_empty():
                     self._logger.error(f"'{current_path}' '{PROJECT_CONFIG_FILE_NAME}' file is corrupted!")
@@ -276,14 +280,13 @@ class ProjectManager:
                 elif current_project_config.get("cloud-id") == cloud_id:
                     return current_path
 
-            if local_id is not None:
+            if local_id is not None and is_source:
                 current_project_config = self._project_config_manager.get_project_config(current_path)
                 if current_project_config.is_empty():
                     self._logger.error(f"'{current_path}' '{PROJECT_CONFIG_FILE_NAME}' file is corrupted!")
                     if allow_corrupted:
                         return current_path
-                elif current_project_config.get("local-id") == local_id and \
-                        (source_path is None or current_path == source_path):
+                elif current_project_config.get("local-id") == local_id:
                     return current_path
 
             if current_index == 1:
@@ -439,7 +442,7 @@ class ProjectManager:
         """Converts the given cloud path into a local path which is valid for the current operating system.
 
         :param cloud_path: the path of the project in the cloud
-        :return: the converted cloud_path so that it is valid locally
+        :return: a valid relative local path, or "_" if the cloud path names no components
         """
         # Remove forbidden characters and OS-specific path separator that are not path separators on QuantConnect
         # Windows, \":*?"<>| are forbidden
@@ -456,6 +459,10 @@ class ProjectManager:
         new_components = []
 
         for component in cloud_path.split("/"):
+            # Leading, trailing and repeated separators don't name a directory
+            if not component:
+                continue
+
             # Some names are reserved
             for reserved_name in reserved_names:
                 # If the component is a reserved name, we add an underscore to it so it can be used
@@ -468,11 +475,10 @@ class ProjectManager:
             # Components cannot end with a period
             component = component.rstrip(".")
 
-            new_components.append(component)
+            # An empty component would be dropped from the path or make it absolute, outside the workspace
+            new_components.append(component or "_")
 
-        cloud_path = "/".join(new_components)
-
-        return cloud_path
+        return "/".join(new_components) or "_"
 
 
     def _generate_python_library_projects_config(self) -> None:

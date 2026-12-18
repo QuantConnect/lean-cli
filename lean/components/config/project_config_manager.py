@@ -12,11 +12,12 @@
 # limitations under the License.
 
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from lean.components.config.storage import Storage
 from lean.components.util.xml_manager import XMLManager
 from lean.constants import PROJECT_CONFIG_FILE_NAME
+from lean.models.api import QCLanguage
 from lean.models.utils import CSharpLibrary
 
 
@@ -49,13 +50,13 @@ class ProjectConfigManager:
         """
         return Storage(str(project_directory / PROJECT_CONFIG_FILE_NAME))
 
-    def try_get_cloud_id(self, project_directory: Path) -> Optional[int]:
-        """Returns the cloud id in a project's configuration, without changing any file.
+    def try_read_project_config(self, project_directory: Path) -> Optional[Dict[str, Any]]:
+        """Reads a project's configuration file as a dictionary without modifying any file.
 
         Storage deletes files it can't parse, such as another app's config.json, so this reads the file directly.
 
         :param project_directory: the path to the directory that may contain a project
-        :return: the cloud id of the project, or None if the directory has no project configuration with one
+        :return: the parsed configuration dictionary, or None if the directory has no valid JSON object configuration
         """
         from json import loads
 
@@ -65,7 +66,34 @@ class ProjectConfigManager:
             return None
         if not isinstance(project_config, dict):
             return None
-        return project_config.get("cloud-id")
+        return project_config
+
+    def try_get_cloud_id(self, project_directory: Path) -> Optional[int]:
+        """Returns the cloud id in a project's configuration, without changing any file.
+
+        Storage deletes files it can't parse, such as another app's config.json, so this reads the file directly.
+
+        :param project_directory: the path to the directory that may contain a project
+        :return: the cloud id of the project, or None if the directory has no project configuration with one
+        """
+        project_config = self.try_read_project_config(project_directory)
+        return project_config.get("cloud-id") if project_config is not None else None
+
+    def is_project_directory(self, project_directory: Path) -> bool:
+        """Returns whether the directory has a Lean project configuration without modifying any file.
+
+        :param project_directory: the path to the directory that may contain a Lean project
+        :return: True if the directory's config.json declares a valid Lean language or a positive integer cloud id
+        """
+        config = self.try_read_project_config(project_directory)
+        if config is None:
+            return False
+        language = config.get("algorithm-language")
+        cloud_id = config.get("cloud-id")
+        return (
+            (isinstance(language, str) and language in QCLanguage.__members__) or
+            (isinstance(cloud_id, int) and not isinstance(cloud_id, bool) and cloud_id > 0)
+        )
 
     def get_local_id(self, project_directory: Path) -> int:
         """Returns the local id of a project.

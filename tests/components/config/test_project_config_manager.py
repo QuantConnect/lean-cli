@@ -11,8 +11,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+import stat
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from lean.components.config.project_config_manager import ProjectConfigManager
 from lean.models.errors import RequestFailedError
@@ -164,3 +168,98 @@ def test_get_project_id_from_project_config_returns_minus_one_without_a_project_
     project_config_manager = ProjectConfigManager(XMLManager())
 
     assert project_config_manager.get_project_id_from_project_config(None) == -1
+
+
+@pytest.mark.parametrize("raw_content,expected", [
+    (b'{"algorithm-language": "Python", "cloud-id": 42}', {"algorithm-language": "Python", "cloud-id": 42}),
+    (b'{"period": 30}', {"period": 30}),
+    (b"", None),
+    (b"{not valid json", None),
+    (b'{\n    // comment\n    "period": 30\n}\n', None),
+    (b"[1, 2, 3]", None),
+    (b'"text"', None),
+    (b"42", None),
+    (b"null", None),
+    (b"\xff\xfe\x00", None),
+])
+def test_try_read_project_config_reads_dict_and_does_not_modify_file(raw_content: bytes, expected) -> None:
+    project_directory = Path.cwd() / "Module"
+    project_directory.mkdir()
+    config_file = project_directory / "config.json"
+    config_file.write_bytes(raw_content)
+
+    project_config_manager = ProjectConfigManager(XMLManager())
+
+    assert project_config_manager.try_read_project_config(project_directory) == expected
+    assert config_file.is_file()
+    assert config_file.read_bytes() == raw_content
+
+
+def test_try_read_project_config_handles_missing_directory_and_readonly_config() -> None:
+    project_config_manager = ProjectConfigManager(XMLManager())
+
+    missing_dir = Path.cwd() / "Missing"
+    missing_dir.mkdir()
+    assert project_config_manager.try_read_project_config(missing_dir) is None
+
+    dir_config = Path.cwd() / "DirConfig"
+    (dir_config / "config.json").mkdir(parents=True)
+    assert project_config_manager.try_read_project_config(dir_config) is None
+    assert (dir_config / "config.json").is_dir()
+
+    readonly_dir = Path.cwd() / "ReadOnly"
+    readonly_dir.mkdir()
+    readonly_file = readonly_dir / "config.json"
+    readonly_file.write_text('{"period": 30}', encoding="utf-8")
+    os.chmod(readonly_file, stat.S_IREAD)
+    try:
+        assert project_config_manager.try_read_project_config(readonly_dir) == {"period": 30}
+        assert readonly_file.read_text(encoding="utf-8") == '{"period": 30}'
+    finally:
+        os.chmod(readonly_file, stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("raw_content,expected", [
+    (b'{"algorithm-language": "Python"}', True),
+    (b'{"algorithm-language": "CSharp"}', True),
+    (b'{"cloud-id": 42}', True),
+    (b'{"cloud-id": 0}', False),
+    (b'{"cloud-id": -5}', False),
+    (b'{"cloud-id": true}', False),
+    (b'{"cloud-id": "42"}', False),
+    (b'{"algorithm-language": "Rust"}', False),
+    (b'{"period": 30}', False),
+    (b'{"parameters": {"fast": "10"}}', False),
+    (b'{"local-id": 123456789}', False),
+    (b"{}", False),
+    (b'{\n    // comment\n    "algorithm-language": "Python"\n}\n', False),
+    (b"{not valid json", False),
+    (b"[1, 2, 3]", False),
+    (b"\xff\xfe\x00", False),
+])
+def test_is_project_directory_identifies_lean_projects_without_modifying_files(raw_content: bytes,
+                                                                             expected: bool) -> None:
+    project_directory = Path.cwd() / "Candidate"
+    project_directory.mkdir()
+    config_file = project_directory / "config.json"
+    config_file.write_bytes(raw_content)
+
+    project_config_manager = ProjectConfigManager(XMLManager())
+
+    assert project_config_manager.is_project_directory(project_directory) is expected
+    assert config_file.is_file()
+    assert config_file.read_bytes() == raw_content
+
+
+def test_is_project_directory_returns_false_without_config_file() -> None:
+    project_config_manager = ProjectConfigManager(XMLManager())
+
+    empty_dir = Path.cwd() / "Empty"
+    empty_dir.mkdir()
+    assert project_config_manager.is_project_directory(empty_dir) is False
+
+    dir_config = Path.cwd() / "DirConfig"
+    (dir_config / "config.json").mkdir(parents=True)
+    assert project_config_manager.is_project_directory(dir_config) is False
+    assert (dir_config / "config.json").is_dir()
+
