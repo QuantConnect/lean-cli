@@ -276,13 +276,11 @@ class LibraryManager:
         from lxml import etree
         csproj_tree = self._xml_manager.parse(csproj_file.read_text(encoding="utf-8"))
 
-        existing_project_reference = csproj_tree.find(f".//ProjectReference[@Include='{library_csproj_path}']")
+        reference_tag = etree.QName(etree.QName(csproj_tree).namespace, "ProjectReference").text
+        existing_project_reference = csproj_tree.find(f".//{reference_tag}[@Include='{library_csproj_path}']")
         if existing_project_reference is None:
-            last_item_group = csproj_tree.find(".//ItemGroup[last()]")
-            if last_item_group is None:
-                last_item_group = etree.SubElement(csproj_tree.find(".//Project"), "ItemGroup")
-
-            last_item_group.append(etree.fromstring(f'<ProjectReference Include="{library_csproj_path}" />'))
+            item_group = self._xml_manager.unconditional_item_group(csproj_tree)
+            etree.SubElement(item_group, reference_tag, Include=library_csproj_path)
 
         csproj_file.write_text(self._xml_manager.to_string(csproj_tree), encoding="utf-8")
 
