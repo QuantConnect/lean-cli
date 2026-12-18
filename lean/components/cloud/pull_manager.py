@@ -102,9 +102,6 @@ class PullManager:
         :param projects_to_pull: the cloud projects that need to be pulled
         :param all_cloud_projects: all the projects available in the cloud
         """
-        # libraries are pulled as they are in the cloud, only the given projects are encrypted or decrypted
-        project_ids_to_transform = {project.projectId for project in projects_to_pull}
-
         if all_cloud_projects is not None:
             projects, inaccessible_libraries = self._project_manager.get_cloud_projects_libraries(all_cloud_projects,
                                                                                                projects_to_pull)
@@ -141,11 +138,7 @@ class PullManager:
         for index, project in enumerate(projects_to_pull, start=1):
             try:
                 self._logger.info(f"[{index}/{len(projects_to_pull)}] Pulling '{project.name}'")
-                if project.projectId in project_ids_to_transform:
-                    local_path = self._pull_project(project, encryption_action, encryption_key)
-                else:
-                    local_path = self._pull_project(project, None, None)
-                projects_with_paths.append((project, local_path))
+                projects_with_paths.append((project, self._pull_project(project, encryption_action, encryption_key)))
             except Exception as ex:
                 from traceback import format_exc
                 self._logger.debug(format_exc().strip())
