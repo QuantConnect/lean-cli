@@ -156,21 +156,26 @@ class PushManager:
             raise RuntimeError("its files are encrypted and it has no encryption key. "
                                "Push it with --encrypt --key to keep the cloud project encrypted, or --decrypt --key to decrypt it")
 
-        # check if project name is valid or if rename is required
-        if cloud_id is not None:
-            expected_correct_project_path = self._project_manager.get_local_project_path(potential_new_name, cloud_id,
-                                                                                         source_path=project_path)
-        else:
-            local_id = self._project_config_manager.get_local_id(project_path)
-            expected_correct_project_path = self._project_manager.get_local_project_path(potential_new_name, None, local_id,
-                                                                                         source_path=project_path)
-        if expected_correct_project_path != project_path:
-            # rename project
-            valid_project_name = expected_correct_project_path.relative_to(Path.cwd()).as_posix()
+        local_id = self._project_config_manager.get_local_id(project_path) if cloud_id is None else None
+        while True:
+            destination = self._project_manager.get_local_project_path(potential_new_name, cloud_id, local_id,
+                                                                       source_path=project_path)
+            if destination == project_path:
+                break
+            try:
+                self._project_manager.rename_project_and_contents(project_path, destination)
+                break
+            except FileExistsError:
+                # Another push may have taken this name since the lookup. Only retry
+                # if the move itself failed, not a later rename inside the project.
+                if not project_path.exists() or not destination.exists():
+                    raise
+
+        if destination != project_path:
+            valid_project_name = destination.relative_to(Path.cwd()).as_posix()
             self._logger.info(f"Renaming '{project_name}' to '{valid_project_name}'")
-            self._project_manager.rename_project_and_contents(project_path, expected_correct_project_path)
             old_project_path = project_path
-            project_path = expected_correct_project_path
+            project_path = destination
             project_name = valid_project_name
             project_config = self._project_config_manager.get_project_config(project_path)
 

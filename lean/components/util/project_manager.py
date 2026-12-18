@@ -312,8 +312,18 @@ class ProjectManager:
             raise RuntimeError(f"Failed to rename project. Could not find the specified path {old_path}.")
         if old_path == new_path:
             return
-        from shutil import move
-        move(old_path, new_path)
+        from errno import ENOTEMPTY
+
+        if new_path.exists() or new_path.is_symlink():
+            raise FileExistsError(new_path)
+        # Unlike shutil.move, rename never nests the source in a directory
+        # created by a competing push after the existence check.
+        try:
+            old_path.rename(new_path)
+        except OSError as error:
+            if error.errno == ENOTEMPTY:
+                raise FileExistsError(new_path) from error
+            raise
         self._rename_csproj_file(new_path)
 
     def get_path_after_project_rename(self, path: Path, old_project_path: Path, new_project_path: Path) -> Path:

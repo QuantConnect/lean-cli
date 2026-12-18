@@ -799,3 +799,48 @@ def test_push_project_adds_csproj_reference_to_csharp_library_renamed_by_the_pus
     update_calls = api_client.projects.update.call_args_list
     assert [args[0] for args, _ in update_calls] == [library_id, project_id]
     assert update_calls[1].kwargs["libraries"] == [library_id]
+
+
+def test_push_retries_when_another_project_claims_the_same_destination() -> None:
+    create_fake_lean_cli_directory()
+    projects = container.project_manager
+    first = Path.cwd() / "Race@Project"
+    second = Path.cwd() / "Race#Project"
+    for cloud_id, path in enumerate([first, second], 1):
+        path.mkdir()
+        (path / "main.py").write_text(f"# SOURCE {cloud_id}", encoding="utf-8")
+        container.project_config_manager.get_project_config(path).set("cloud-id", cloud_id)
+
+    destination = projects.get_local_project_path(first.name, cloud_id=1, source_path=first)
+    assert destination == Path.cwd() / "Race Project"
+    rename = projects.rename_project_and_contents
+
+    def interleave(old_path: Path, new_path: Path) -> None:
+        if new_path == destination:
+            rename(first, destination)
+        rename(old_path, new_path)
+
+    api_client = mock.Mock()
+    api_client.projects.get.return_value = create_api_project(2, second.name)
+    manager = _create_push_manager(api_client, projects)
+    with mock.patch.object(projects, "rename_project_and_contents", side_effect=interleave), \
+            mock.patch.object(manager, "_push_metadata") as push:
+        result = manager._push_project(second, "abc", None, None, False)
+
+    assert manager._get_files(destination, None, None) == [{"name": "main.py", "content": "# SOURCE 1"}]
+    assert result == Path.cwd() / "Race Project 2"
+    assert push.call_args.args[0] == result
+    assert manager._get_files(result, None, None) == [{"name": "main.py", "content": "# SOURCE 2"}]
+
+
+def test_project_rename_rejects_a_collision_during_the_move() -> None:
+    from errno import ENOTEMPTY
+
+    create_fake_lean_cli_directory()
+    source = Path.cwd() / "Project#A"
+    source.mkdir()
+    destination = Path.cwd() / "Project A"
+    with mock.patch.object(type(source), "rename", side_effect=OSError(ENOTEMPTY, "Directory not empty")):
+        with pytest.raises(FileExistsError):
+            container.project_manager.rename_project_and_contents(source, destination)
+    assert source.is_dir()
