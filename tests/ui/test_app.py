@@ -980,6 +980,26 @@ def test_results_tabs_stay_on_screen_with_the_backtest_kpis(size: Tuple[int, int
     _run_app(test, size=size)
 
 
+def test_results_show_the_runtime_error_when_the_statistics_fill_the_summary() -> None:
+    error = "Runtime Error: Trying to perform a summation, subtraction, multiplication or division between " \
+            "'NoneType' and 'int' objects throws a TypeError exception in main.py: line 42"
+
+    async def test(app: LeanApp, pilot) -> None:
+        result = dict(create_result(), runtimeStatistics=dict(KPI_STATISTICS, **{"My Statistic": "-42", "Positions": "3"}))
+        result["state"] = {"Status": "RuntimeError", "RuntimeError": error}
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57", result)
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        shown = " ".join(" ".join(_screen_lines(app)).split())
+        for text in ["Runtime Error: Trying to perform", "in main.py: line 42", "Equity", "Strategy Equity",
+                     "Total Orders", "esc Back"]:
+            assert text in shown
+
+    _run_app(test, size=(80, 26))
+
+
 def test_results_summary_scrolls_to_the_statistics_that_do_not_fit() -> None:
     statistics = dict(KPI_STATISTICS, **{f"Position {i:02d}": str(i) for i in range(1, 51)})
 

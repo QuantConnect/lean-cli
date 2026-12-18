@@ -734,7 +734,8 @@ class BacktestScreen(Screen):
                           for label, value in summary_statistics(result.runtime_statistics)],
                          padding=(0, 3), expand=True)
         if result.runtime_error:
-            banner = Group(banner, Text(result.runtime_error, style="bold red"))
+            # The error goes first, the statistics below it can be scrolled to
+            banner = Group(Text(result.runtime_error, style="bold red"), banner)
         text.update(banner)
 
     def _show_chart(self) -> None:
