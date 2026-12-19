@@ -134,7 +134,7 @@ class ProjectClient:
                 for index, library in enumerate(libraries):
                     request_parameters[f"libraries[{index}]"] = library
             else:
-                request_parameters["libraries"] = []
+                request_parameters["libraries"] = ""
 
         if encryption_key is not None:
             request_parameters["encryptionKey"] = encryption_key

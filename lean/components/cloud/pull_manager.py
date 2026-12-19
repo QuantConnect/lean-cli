@@ -12,6 +12,7 @@
 # limitations under the License.
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Optional, Tuple
 from lean.components.api.api_client import APIClient
 from lean.components.config.project_config_manager import ProjectConfigManager
@@ -25,21 +26,7 @@ from lean.models.errors import RequestFailedError
 from lean.models.utils import LeanLibraryReference
 from lean.models.encryption import ActionType
 from lean.components.config.storage import safe_save
-
-
-def get_pulled_file_content(cloud_file_content: str) -> str:
-    """Returns the content a pull writes to the local drive for a cloud file's content.
-
-    :param cloud_file_content: the content of the file in the cloud
-    :return: the content with unix line endings, ending with a newline unless it is empty
-    """
-    # Make sure we always work with unix line endings in memory,
-    # so they can be properly translated to the local OS line endings when writing to disk.
-    content = cloud_file_content.replace("\r\n", "\n")
-    if content != "" and not content.endswith("\n"):
-        content += "\n"
-    return content
-
+from lean.constants import CLOUD_ASSIGNED_NAME_KEY
 
 class PullManager:
     """The PullManager class is responsible for synchronizing cloud projects to the local drive."""
@@ -213,6 +200,10 @@ class PullManager:
         project_config.set("python-venv", project.leanEnvironment)
         if encryption_key:
             project_config.set("encrypted", encryption_action == ActionType.ENCRYPT)
+            if encryption_action == ActionType.ENCRYPT:
+                project_config.set("encryption-key-path", str(encryption_key))
+            else:
+                project_config.delete("encryption-key-path")
         else:
             project_config.set('encrypted', project.encrypted)
 
@@ -220,6 +211,9 @@ class PullManager:
             project_config.set("lean-engine", project.leanVersionId)
         else:
             project_config.delete("lean-engine")
+
+        if project_config.has(CLOUD_ASSIGNED_NAME_KEY):
+            project_config.delete(CLOUD_ASSIGNED_NAME_KEY)
 
         return local_project_path
 
@@ -238,13 +232,54 @@ class PullManager:
             organization_id = self._organization_manager.try_get_working_organization_id()
             cloud_files = get_appropriate_files_from_cloud_project(project, cloud_files, encryption_key, organization_id, encryption_action)
 
+        resolved_project_path = local_project_path.resolve()
+        files_to_pull = []
+        names_by_path = {}
+        case_sensitive = None
+
         for cloud_file in cloud_files:
             self._last_file = cloud_file.name
 
             if cloud_file.isLibrary:
                 continue
 
-            local_file_path = local_project_path / cloud_file.name
+            local_file_path: Optional[Path] = None
+            if "\\" not in cloud_file.name and "\x00" not in cloud_file.name and not Path(cloud_file.name).anchor:
+                try:
+                    candidate = resolved_project_path / cloud_file.name
+                    resolved_candidate = candidate.resolve()
+                    resolved_parent = candidate.parent.resolve()
+                    if (resolved_candidate != resolved_project_path
+                            and resolved_candidate.is_relative_to(resolved_project_path)
+                            and resolved_parent.is_relative_to(resolved_project_path)
+                            and candidate.name not in ("", ".", "..")):
+                        local_file_path = resolved_parent / candidate.name
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
+            if local_file_path is None:
+                self._logger.warn(
+                    f"Skipping file with invalid path '{cloud_file.name}' in project '{project.name}'")
+                continue
+
+            # Check before updating either file, including when one already exists locally.
+            # lower() rather than casefold(): casefold() maps 'ß' to 'ss', which file systems keep apart
+            key = str(local_file_path).lower()
+            previous = names_by_path.setdefault(key, cloud_file.name)
+            if previous != cloud_file.name:
+                # Case sensitivity depends on the destination volume, not just the OS.
+                if case_sensitive is None:
+                    with TemporaryDirectory(dir=resolved_project_path, prefix="lean-case-") as probe:
+                        directory = Path(probe)
+                        case_sensitive = not directory.with_name(directory.name.swapcase()).exists()
+                if not case_sensitive:
+                    raise ValueError(f"Cloud files '{previous}' and '{cloud_file.name}' differ only in case, which the "
+                                     "local filesystem can't tell apart. Rename one of them in the cloud")
+
+            files_to_pull.append((cloud_file, local_file_path))
+
+        for cloud_file, local_file_path in files_to_pull:
+            self._last_file = cloud_file.name
 
             # Skip if the local file already exists with the correct content
             if local_file_path.exists():
@@ -254,7 +289,12 @@ class PullManager:
 
             local_file_path.parent.mkdir(parents=True, exist_ok=True)
 
-            safe_save(get_pulled_file_content(cloud_file.content), local_file_path)
+            # Make sure we always work with unix line endings in memory,
+            # so they can be properly translated to the local OS line endings when writing to disk.
+            content = cloud_file.content.replace("\r\n", "\n")
+            if content != "" and not content.endswith("\n"):
+                content += "\n"
+            safe_save(content, local_file_path)
 
             self._project_manager.update_last_modified_time(local_file_path, cloud_file.modified)
             self._logger.info(f"Successfully pulled '{project.name}/{cloud_file.name}'")

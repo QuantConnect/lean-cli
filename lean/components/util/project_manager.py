@@ -376,7 +376,13 @@ class ProjectManager:
 
         project_config = self._project_config_manager.get_project_config(project_dir)
         libraries_in_config = project_config.get("libraries", [])
-        libraries = [LeanLibraryReference(**library).path.expanduser().resolve() for library in libraries_in_config]
+        libraries = []
+        for library in libraries_in_config:
+            try:
+                libraries.append(LeanLibraryReference(**library).path.expanduser().resolve())
+            except Exception:
+                if len(seen_projects) == 1:
+                    raise
         referenced_libraries = []
 
         for library_path in libraries:
@@ -442,7 +448,7 @@ class ProjectManager:
         """Converts the given cloud path into a local path which is valid for the current operating system.
 
         :param cloud_path: the path of the project in the cloud
-        :return: the converted cloud_path so that it is valid locally
+        :return: a valid relative local path, or "_" if the cloud path names no components
         """
         # Remove forbidden characters and OS-specific path separator that are not path separators on QuantConnect
         # Windows, \":*?"<>| are forbidden
@@ -459,6 +465,10 @@ class ProjectManager:
         new_components = []
 
         for component in cloud_path.split("/"):
+            # Leading, trailing and repeated separators don't name a directory
+            if not component:
+                continue
+
             # Some names are reserved
             for reserved_name in reserved_names:
                 # If the component is a reserved name, we add an underscore to it so it can be used
@@ -471,11 +481,10 @@ class ProjectManager:
             # Components cannot end with a period
             component = component.rstrip(".")
 
-            new_components.append(component)
+            # An empty component would be dropped from the path or make it absolute, outside the workspace
+            new_components.append(component or "_")
 
-        cloud_path = "/".join(new_components)
-
-        return cloud_path
+        return "/".join(new_components) or "_"
 
 
     def _generate_python_library_projects_config(self) -> None:

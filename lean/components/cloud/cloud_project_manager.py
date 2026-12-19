@@ -79,8 +79,12 @@ class CloudProjectManager:
         local_path = Path.cwd() / input
         if self._project_config_manager.try_get_project_config(local_path):
             if push:
-                # Like `lean cloud push`, a library that cannot be pushed is only a warning
-                if not self._push_manager.push_project(local_path):
+                # Like `lean cloud push`, a library refused before any cloud write is only a warning,
+                # but a failed project push or a partial library upload stops before compiling
+                if not self._push_manager.push_project(local_path) and (
+                        not isinstance(self._push_manager.pushed_project_paths, dict)
+                        or local_path not in self._push_manager.pushed_project_paths
+                        or bool(getattr(self._push_manager, "partial_push_paths", False))):
                     raise PushFailedError(input)
 
                 local_path = self._push_manager.pushed_project_paths[local_path]
@@ -106,13 +110,16 @@ class CloudProjectManager:
             if push:
                 local_path = self._project_manager.get_local_project_path(cloud_project.name, cloud_project.projectId)
                 if not local_path.exists():
-                    # The local directory may have been renamed, so we look for it by its cloud id
-                    # The push names projects relative to the current directory, so only one under it can be pushed
+                    # The local directory may have been renamed or be the current directory, so we look for it by its cloud id
+                    # The push can name the current directory or a project under it, so only those can be pushed
                     renamed_path = self._project_manager.try_get_project_path_by_cloud_id(cloud_project.projectId)
-                    if renamed_path and Path.cwd() in renamed_path.parents:
+                    if renamed_path and (renamed_path == Path.cwd() or Path.cwd() in renamed_path.parents):
                         local_path = renamed_path
                 if local_path.exists():
-                    if not self._push_manager.push_project(local_path):
+                    if not self._push_manager.push_project(local_path) and (
+                            not isinstance(self._push_manager.pushed_project_paths, dict)
+                            or local_path not in self._push_manager.pushed_project_paths
+                            or bool(getattr(self._push_manager, "partial_push_paths", False))):
                         raise PushFailedError(input)
                     return (self._api_client.projects.get(cloud_project.projectId, organization_id),
                             self._push_manager.pushed_project_paths[local_path])
