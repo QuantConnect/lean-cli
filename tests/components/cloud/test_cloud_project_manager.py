@@ -13,16 +13,15 @@
 
 import json
 import os
-from datetime import datetime
 from pathlib import Path
-from typing import Callable, Tuple
+from typing import Tuple
 from unittest import mock
 
 import pytest
 from pyfakefs.helpers import reset_ids, set_uid
 
 from lean.container import container
-from lean.models.api import QCFullFile, QCProject, QCProjectLibrary
+from lean.models.api import QCProjectLibrary
 from lean.models.errors import PushFailedError
 from tests.test_helpers import create_api_project, create_fake_lean_cli_directory
 from tests.conftest import initialize_container
