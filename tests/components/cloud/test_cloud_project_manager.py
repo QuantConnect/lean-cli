@@ -14,12 +14,14 @@
 import json
 import os
 from pathlib import Path
+from typing import Tuple
 from unittest import mock
 
 import pytest
 from pyfakefs.helpers import reset_ids, set_uid
 
 from lean.container import container
+from lean.models.api import QCProjectLibrary
 from lean.models.errors import PushFailedError
 from tests.test_helpers import create_api_project, create_fake_lean_cli_directory
 from tests.conftest import initialize_container
@@ -36,11 +38,11 @@ def test_get_cloud_project_pushing_new_project():
     api_client.projects.get.return_value = cloud_project
 
     push_manager = mock.Mock()
-    push_manager.push_projects = mock.Mock()
+    push_manager.push_project = mock.Mock()
     push_manager.pushed_project_paths = {Path.cwd() / "Python Project": Path.cwd() / "Python Project"}
 
     project_config = mock.Mock()
-    project_config.get = mock.MagicMock(return_value=cloud_project.projectId)
+    project_config.get = mock.MagicMock(side_effect=lambda key, default=None: cloud_project.projectId if key == "cloud-id" else default)
     project_config.is_empty = mock.MagicMock(return_value=False)
     project_config_manager = mock.Mock()
     project_config_manager.try_get_project_config = mock.MagicMock(return_value=None)
@@ -55,7 +57,7 @@ def test_get_cloud_project_pushing_new_project():
     assert created_cloud_project == cloud_project
 
     api_client.projects.get.assert_called_with(cloud_project.projectId, "abc")
-    push_manager.push_projects.assert_called_once_with([Path.cwd() / "Python Project"])
+    push_manager.push_project.assert_called_once_with(Path.cwd() / "Python Project")
 
 
 def test_get_cloud_project_raises_when_push_of_project_with_cloud_id_fails() -> None:
@@ -67,7 +69,7 @@ def test_get_cloud_project_raises_when_push_of_project_with_cloud_id_fails() -> 
     api_client.projects.get.return_value = cloud_project
 
     push_manager = mock.Mock()
-    push_manager.push_projects = mock.Mock(return_value=False)
+    push_manager.push_project = mock.Mock(return_value=False)
 
     initialize_container(api_client_to_use=api_client, push_manager_to_use=push_manager)
     container.project_config_manager.get_project_config(Path.cwd() / "Python Project").set("cloud-id", cloud_project.projectId)
@@ -75,7 +77,7 @@ def test_get_cloud_project_raises_when_push_of_project_with_cloud_id_fails() -> 
     with pytest.raises(PushFailedError):
         container.cloud_project_manager.get_cloud_project("Python Project", push=True)
 
-    push_manager.push_projects.assert_called_once_with([Path.cwd() / "Python Project"])
+    push_manager.push_project.assert_called_once_with(Path.cwd() / "Python Project")
     api_client.projects.get.assert_not_called()
 
 
@@ -88,7 +90,7 @@ def test_get_cloud_project_raises_when_push_of_project_given_by_id_fails() -> No
     api_client.projects.get_all.return_value = [cloud_project]
 
     push_manager = mock.Mock()
-    push_manager.push_projects = mock.Mock(return_value=False)
+    push_manager.push_project = mock.Mock(return_value=False)
 
     initialize_container(api_client_to_use=api_client, push_manager_to_use=push_manager)
     container.project_config_manager.get_project_config(Path.cwd() / "Python Project").set("cloud-id", cloud_project.projectId)
@@ -96,7 +98,7 @@ def test_get_cloud_project_raises_when_push_of_project_given_by_id_fails() -> No
     with pytest.raises(PushFailedError):
         container.cloud_project_manager.get_cloud_project(str(cloud_project.projectId), push=True)
 
-    push_manager.push_projects.assert_called_once_with([Path.cwd() / "Python Project"])
+    push_manager.push_project.assert_called_once_with(Path.cwd() / "Python Project")
     api_client.projects.get.assert_not_called()
 
 
@@ -111,7 +113,7 @@ def test_get_cloud_project_pushes_project_given_by_id_after_its_directory_was_re
     api_client.projects.get.return_value = cloud_project
 
     push_manager = mock.Mock()
-    push_manager.push_projects = mock.Mock(return_value=True)
+    push_manager.push_project = mock.Mock(return_value=True)
     push_manager.pushed_project_paths = {Path.cwd() / "Renamed Project": Path.cwd() / "Renamed Project"}
 
     initialize_container(api_client_to_use=api_client, push_manager_to_use=push_manager)
@@ -119,7 +121,7 @@ def test_get_cloud_project_pushes_project_given_by_id_after_its_directory_was_re
 
     assert container.cloud_project_manager.get_cloud_project(str(cloud_project.projectId), push=True) == cloud_project
 
-    push_manager.push_projects.assert_called_once_with([Path.cwd() / "Renamed Project"])
+    push_manager.push_project.assert_called_once_with(Path.cwd() / "Renamed Project")
     api_client.projects.get.assert_called_once_with(cloud_project.projectId, "abc")
 
 
@@ -248,6 +250,15 @@ def test_get_cloud_project_given_by_id_does_not_push_project_outside_the_working
     api_client.projects.create.assert_not_called()
 
 
+@pytest.mark.parametrize("input", ["Python Project", "1"])
+def test_get_cloud_project_pushing_project_also_pushes_its_changed_libraries(input: str) -> None:
+    api_client = _setup_project_with_library(write_denied_project_ids=())
+
+    assert container.cloud_project_manager.get_cloud_project(input, push=True).projectId == 1
+
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [2, 1]
+
+
 @pytest.mark.parametrize("local_name,cloud_name", [("Unsafe:Project", "Unsafe Project"),
                                                    ("Python Project", "Renamed Project")])
 def test_get_cloud_project_follows_project_renamed_by_push(local_name: str, cloud_name: str) -> None:
@@ -364,7 +375,7 @@ def test_get_cloud_project_and_local_path_returns_the_local_project_directory(in
     api_client.projects.get.return_value = cloud_project
 
     push_manager = mock.Mock()
-    push_manager.push_projects = mock.Mock(return_value=True)
+    push_manager.push_project = mock.Mock(return_value=True)
     push_manager.pushed_project_paths = {project_path: project_path}
 
     initialize_container(api_client_to_use=api_client, push_manager_to_use=push_manager)
@@ -525,3 +536,139 @@ def test_get_cloud_project_and_local_path_pushes_renamed_symlinked_project_given
     assert kwargs["name"] == "LinkUpdated"
     assert {"name": "main.py", "content": "# edited through symlink"} in kwargs["files"]
 
+
+def _setup_project_with_library(write_denied_project_ids: Tuple[int, ...] = (2,)) -> mock.Mock:
+    """Sets up project 1 referencing library 2."""
+    create_fake_lean_cli_directory()
+    project_path = Path.cwd() / "Python Project"
+    library_path = Path.cwd() / "Library" / "Python Library"
+
+    library_cloud_project = create_api_project(2, "Library/Python Library")
+    library_cloud_project.description = ""
+    project_cloud_project = create_api_project(1, "Python Project")
+    project_cloud_project.libraries = [QCProjectLibrary(projectId=2, libraryName="Python Library",
+                                                         ownerName="owner", access=True)]
+
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [project_cloud_project, library_cloud_project]
+    api_client.projects.get.side_effect = lambda project_id, _: {1: project_cloud_project,
+                                                                 2: library_cloud_project}[project_id]
+
+    def update(project_id: int, **kwargs):
+        if project_id in write_denied_project_ids:
+            raise RuntimeError("You do not have write permission on this project.")
+
+    api_client.projects.update.side_effect = update
+
+    initialize_container(api_client_to_use=api_client)
+
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", 1)
+    container.project_config_manager.get_project_config(project_path).set(
+        "libraries", [{"name": "Python Library", "path": str(library_path)}])
+    container.project_config_manager.get_project_config(library_path).set("cloud-id", 2)
+
+    return api_client
+
+
+def test_get_cloud_project_push_warns_and_continues_when_library_refused_before_write() -> None:
+    api_client = _setup_project_with_library(write_denied_project_ids=(2,))
+
+    with mock.patch.object(container.logger, "warn") as warn:
+        assert container.cloud_project_manager.get_cloud_project("Python Project", push=True).projectId == 1
+
+    warn.assert_called_once_with(f"Cannot push '{Path('Library') / 'Python Library'}': "
+                                 f"You do not have write permission on this project.")
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [2, 1]
+
+
+def test_get_cloud_project_push_stops_on_partial_library_upload() -> None:
+    from requests import Response
+    from lean.models.errors import RequestFailedError
+
+    api_client = _setup_project_with_library(write_denied_project_ids=())
+    library_path = Path.cwd() / "Library" / "Python Library"
+    (library_path / "a.py").write_text("# a\n", encoding="utf-8")
+    (library_path / "b.py").write_text("# b\n", encoding="utf-8")
+
+    response_413 = Response()
+    response_413.status_code = 413
+
+    def update(project_id: int, **kwargs):
+        if project_id == 2 and "files" in kwargs:
+            raise RequestFailedError(response_413, "Payload Too Large")
+
+    api_client.projects.update.side_effect = update
+    api_client.files.get_all.return_value = []
+    api_client.files.create.side_effect = [None, RuntimeError("network error")]
+
+    with pytest.raises(PushFailedError):
+        container.cloud_project_manager.get_cloud_project("Python Project", push=True)
+
+
+def test_get_cloud_project_push_raises_when_project_cannot_be_pushed_after_its_libraries() -> None:
+    api_client = _setup_project_with_library(write_denied_project_ids=(1,))
+
+    with pytest.raises(PushFailedError):
+        container.cloud_project_manager.get_cloud_project("Python Project", push=True)
+
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [2, 1]
+
+
+def test_get_cloud_project_push_continues_when_library_is_symlinked_outside_workspace() -> None:
+    api_client = _setup_project_with_library(write_denied_project_ids=())
+    external_lib = Path.cwd().parent / "external-python-library"
+    library_path = Path.cwd() / "Library" / "Python Library"
+    library_path.rename(external_lib)
+    library_path.symlink_to(external_lib, target_is_directory=True)
+
+    with mock.patch.object(container.logger, "warn") as warn:
+        assert container.cloud_project_manager.get_cloud_project("Python Project", push=True).projectId == 1
+
+    warn.assert_called_once()
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [1]
+    assert api_client.projects.update.call_args.kwargs["libraries"] == [2]
+
+
+def test_get_cloud_project_push_continues_when_library_has_invalid_nested_reference() -> None:
+    api_client = _setup_project_with_library(write_denied_project_ids=())
+    library_path = Path.cwd() / "Library" / "Python Library"
+    container.project_config_manager.get_project_config(library_path).set(
+        "libraries", [{"name": "Broken Nested Library"}])
+
+    with mock.patch.object(container.logger, "warn") as warn:
+        assert container.cloud_project_manager.get_cloud_project("Python Project", push=True).projectId == 1
+
+    warn.assert_called_once()
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [1]
+    assert api_client.projects.update.call_args.kwargs["libraries"] == [2]
+
+
+def test_get_cloud_project_push_continues_when_renamed_library_update_is_refused() -> None:
+    api_client = _setup_project_with_library(write_denied_project_ids=(2,))
+    project_path = Path.cwd() / "Python Project"
+    old_library_path = Path.cwd() / "Library" / "Python Library"
+    unsafe_library_path = Path.cwd() / "Library" / "Unsafe:Library"
+    old_library_path.rename(unsafe_library_path)
+    container.project_config_manager.get_project_config(project_path).set(
+        "libraries", [{"name": "Unsafe:Library", "path": str(unsafe_library_path)}])
+
+    with mock.patch.object(container.logger, "warn") as warn:
+        assert container.cloud_project_manager.get_cloud_project("Python Project", push=True).projectId == 1
+
+    warn.assert_called_once()
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [2, 1]
+    assert api_client.projects.update.call_args.kwargs["libraries"] == [2]
+
+
+def test_project_client_update_sends_empty_libraries_on_the_wire() -> None:
+    from urllib.parse import urlencode
+    from lean.components.api.project_client import ProjectClient
+
+    api = mock.Mock()
+    ProjectClient(api).update(1, libraries=[])
+
+    api.post.assert_called_once()
+    endpoint, payload = api.post.call_args.args
+    assert endpoint == "projects/update"
+    assert api.post.call_args.kwargs == {"data_as_json": False}
+    assert "libraries=" in urlencode(payload, doseq=True)

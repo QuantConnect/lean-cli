@@ -376,7 +376,13 @@ class ProjectManager:
 
         project_config = self._project_config_manager.get_project_config(project_dir)
         libraries_in_config = project_config.get("libraries", [])
-        libraries = [LeanLibraryReference(**library).path.expanduser().resolve() for library in libraries_in_config]
+        libraries = []
+        for library in libraries_in_config:
+            try:
+                libraries.append(LeanLibraryReference(**library).path.expanduser().resolve())
+            except Exception:
+                if len(seen_projects) == 1:
+                    raise
         referenced_libraries = []
 
         for library_path in libraries:
