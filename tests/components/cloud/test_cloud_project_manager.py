@@ -614,12 +614,13 @@ def test_get_cloud_project_push_raises_when_project_cannot_be_pushed_after_its_l
     assert [call.args[0] for call in api_client.projects.update.call_args_list] == [2, 1]
 
 
-def test_get_cloud_project_push_continues_when_library_is_symlinked_outside_workspace() -> None:
+def test_get_cloud_project_push_continues_when_library_is_outside_workspace() -> None:
     api_client = _setup_project_with_library(write_denied_project_ids=())
     external_lib = Path.cwd().parent / "external-python-library"
     library_path = Path.cwd() / "Library" / "Python Library"
     library_path.rename(external_lib)
-    library_path.symlink_to(external_lib, target_is_directory=True)
+    container.project_config_manager.get_project_config(Path.cwd() / "Python Project").set(
+        "libraries", [{"name": "Python Library", "path": str(external_lib)}])
 
     with mock.patch.object(container.logger, "warn") as warn:
         assert container.cloud_project_manager.get_cloud_project("Python Project", push=True).projectId == 1
