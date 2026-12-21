@@ -62,6 +62,10 @@ class AuthenticationError(MoreInfoError):
         self.response = response
 
 
+class PartialPushError(RuntimeError):
+    """An error indicating that a push failed after part of it was written to the cloud."""
+
+
 class ProjectNotFoundError(RuntimeError):
     """An error indicating that no local or cloud project matches the name or id the user gave."""
 

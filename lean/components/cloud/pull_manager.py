@@ -317,7 +317,7 @@ class PullManager:
                                                       cloud_libraries_paths: List[Path]) -> None:
 
         project_config = self._project_config_manager.get_project_config(project_dir)
-        local_libraries = project_config.get("libraries", [])
+        local_libraries = project_config.get("libraries") or []
         cloud_library_relative_paths = [library_dir.relative_to(Path.cwd()) for library_dir in cloud_libraries_paths]
         libraries_to_remove = [LeanLibraryReference(**library_reference)
                                for library_reference in local_libraries

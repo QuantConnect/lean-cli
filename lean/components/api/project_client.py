@@ -15,6 +15,7 @@ from typing import List, Optional
 
 from lean.components.api.api_client import *
 from lean.models.api import QCLanguage, QCProject
+from lean.models.errors import PartialPushError
 
 
 class ProjectClient:
@@ -143,7 +144,10 @@ class ProjectClient:
 
         if libraries is not None and len(libraries) == 0:
             # A form request can't hold an empty list, so the API only removes the last libraries from JSON
-            self._api.post("projects/update", {"projectId": project_id, "libraries": []})
+            try:
+                self._api.post("projects/update", {"projectId": project_id, "libraries": []})
+            except Exception as error:
+                raise PartialPushError(f"The project was updated, but removing its last libraries failed: {error}") from error
 
     def delete(self, project_id: int) -> None:
         """Deletes an existing project.

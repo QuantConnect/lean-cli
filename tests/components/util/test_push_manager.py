@@ -156,7 +156,8 @@ def test_push_projects_pushes_libraries_referenced_by_the_projects() -> None:
             assert kwargs["libraries"] == expected_update_call_arguments[i]["libraries"]
 
 
-def test_push_projects_removes_libraries_in_the_cloud() -> None:
+@pytest.mark.parametrize("local_libraries,removes", [([], True), (None, True), ("missing", False)])
+def test_push_projects_removes_libraries_in_the_cloud_only_when_the_config_says_so(local_libraries, removes) -> None:
     create_fake_lean_cli_directory()
 
     lean_config_manager = container.lean_config_manager
@@ -183,6 +184,9 @@ def test_push_projects_removes_libraries_in_the_cloud() -> None:
     project_config_manager = container.project_config_manager
     project_config = project_config_manager.get_project_config(project_path)
     project_config.set("cloud-id", project_id)
+    # `lean library remove` stores [], while a pull that couldn't pull the libraries leaves the key out
+    if local_libraries != "missing":
+        project_config.set("libraries", local_libraries)
     library_config = project_config_manager.get_project_config(python_library_path)
     library_config.set("cloud-id", python_library_id)
 
@@ -201,7 +205,10 @@ def test_push_projects_removes_libraries_in_the_cloud() -> None:
     api_client.projects.update.assert_called_once()
     args, kwargs = api_client.projects.update.call_args
     assert args[0] == project_id
-    assert "libraries" in kwargs and kwargs["libraries"] == []
+    if removes:
+        assert kwargs["libraries"] == []
+    else:
+        assert "libraries" not in kwargs
 
 
 def test_push_projects_adds_and_removes_libraries_simultaneously() -> None:

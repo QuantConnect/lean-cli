@@ -105,14 +105,14 @@ class LibraryManager:
                  the project's config.json file. False if the library was added successfully.
         """
         project_config = self._project_config_manager.get_project_config(project_dir)
-        project_libraries = project_config.get("libraries", [])
+        project_libraries = project_config.get("libraries") or []
         library_relative_path = Path(self.get_library_path_for_project_config_file(library_dir))
 
         if any(LeanLibraryReference(**library).path == library_relative_path for library in project_libraries):
             return True
 
         library_config = self._project_config_manager.get_project_config(library_dir)
-        library_libraries = library_config.get("libraries", [])
+        library_libraries = library_config.get("libraries") or []
         project_relative_path = Path(self.get_library_path_for_project_config_file(project_dir))
 
         if any(LeanLibraryReference(**library).path == project_relative_path for library in library_libraries):
@@ -137,7 +137,7 @@ class LibraryManager:
         """
         library_relative_path = Path(self.get_library_path_for_project_config_file(library_dir))
         project_config = self._project_config_manager.get_project_config(project_dir)
-        libraries = project_config.get("libraries", [])
+        libraries = project_config.get("libraries") or []
         libraries = [library for library in libraries if LeanLibraryReference(**library).path != library_relative_path]
         project_config.set("libraries", libraries)
 
