@@ -151,11 +151,15 @@ def test_storage_reads_comments_and_trailing_commas_when_lenient() -> None:
     assert Storage(str(path), lenient=True).get("key") == "value"
 
 
-@pytest.mark.parametrize("lenient", [False, True])
-def test_storage_deletes_file_it_cannot_read(lenient: bool) -> None:
+@pytest.mark.parametrize("lenient,content", [(False, '{"key": "value",}'),
+                                              (True, '{"key": "value",,}'),
+                                              # Only an object is read leniently
+                                              (True, '// reset\nnull\n'),
+                                              (True, '// list\n[1, 2]\n')])
+def test_storage_deletes_file_it_cannot_read(lenient: bool, content: str) -> None:
     path = Path.cwd() / "config.json"
     # Comments and trailing commas are only read by a lenient Storage, which is for files users edit
-    path.write_text('{"key": "value",}' if not lenient else '{"key": "value",,}', encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
 
     storage = Storage(str(path), lenient=lenient)
 

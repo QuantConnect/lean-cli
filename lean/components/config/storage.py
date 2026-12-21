@@ -16,7 +16,7 @@ from typing import Any
 
 
 def parse_json(content: str) -> Any:
-    """Parses JSON, also accepting what hand edits can leave in it, such as comments and trailing commas.
+    """Parses JSON, also accepting an object with what hand edits can leave in it, such as comments and trailing commas.
 
     :param content: the JSON to parse
     :return: the parsed value
@@ -27,7 +27,11 @@ def parse_json(content: str) -> Any:
         return loads(content)
     except ValueError:
         from json5 import loads as loads_json5
-        return loads_json5(content)
+        value = loads_json5(content)
+        # Only a config object is read leniently, anything else stays as invalid as it was
+        if not isinstance(value, dict):
+            raise ValueError("the content is not valid JSON")
+        return value
 
 
 def safe_save(data: str, path: Path, _retry: int = 0):

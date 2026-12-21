@@ -178,6 +178,7 @@ def test_get_project_id_from_project_config_returns_minus_one_without_a_project_
     (b"{not valid json", None),
     (b'{\n    // comment\n    "period": 30\n}\n', {"period": 30}),
     (b'{"period": 30,}', {"period": 30}),
+    (b"// reset\nnull\n", None),
     (b"[1, 2, 3]", None),
     (b'"text"', None),
     (b"42", None),
