@@ -27,7 +27,8 @@ from lean.constants import CLOUD_ASSIGNED_NAME_KEY
 from lean.models.api import QCLanguage, QCProject
 from lean.models.utils import LeanLibraryReference
 from lean.models.encryption import ActionType
-from lean.models.errors import RequestFailedError
+from lean.models.errors import PartialPushError, RequestFailedError
+
 
 class PushManager:
     """The PushManager class is responsible for synchronizing local projects to the cloud."""
@@ -60,17 +61,34 @@ class PushManager:
         self._cloud_projects = []
         # Where each pushed project is after its push, which renames directories whose name is not valid locally or in the cloud
         self.pushed_project_paths: Dict[Path, Path] = {}
+        # Pushes that failed without the cloud refusing them before any write, so part of them may be in the cloud
+        self._possibly_partial_paths: List[Path] = []
+        self._renamed_project_paths: Dict[Path, Path] = {}
 
     def push_project(self, project: Path, encryption_action: Optional[ActionType]=None, encryption_key: Optional[Path]=None, force: Optional[bool]=False) -> bool:
         """Pushes the given project from the local drive to the cloud.
 
         It will also push every library referenced by the project and add or remove references.
+        A library that cannot be pushed only gets a warning, the project is pushed anyway.
 
         :param project: path to the directory containing the local project that needs to be pushed
         :return: True if the project and all its referenced libraries were pushed
         """
         libraries = self._project_manager.get_project_libraries(project)
         return self.push_projects([project], libraries, encryption_action, encryption_key, force)
+
+    def push_project_before_run(self, project: Path) -> bool:
+        """Pushes a project and its libraries before a cloud command compiles and runs it.
+
+        Like `lean cloud push`, a library the cloud refuses to write to, such as one shared read-only, only gets
+        a warning, so the run uses the library's current cloud code. Any other failed push may have written part
+        of the new code, which the run would mix with the old.
+
+        :param project: path to the directory containing the local project that needs to be pushed
+        :return: True if the project was pushed, and every library was pushed or refused before any write
+        """
+        self.push_project(project)
+        return project in self.pushed_project_paths and len(self._possibly_partial_paths) == 0
 
     def push_projects(self, projects_to_push: List[Path], associated_libraries_to_push: Optional[List[Path]]=[], encryption_action: Optional[ActionType]=None, encryption_key: Optional[Path]=None, force: Optional[bool]=False) -> bool:
         """Pushes the given projects from the local drive to the cloud.
@@ -81,6 +99,7 @@ class PushManager:
         :return: True if every project and library was pushed, False if any of them could not be pushed
         """
         all_projects_to_push = associated_libraries_to_push + projects_to_push
+        self._possibly_partial_paths = []
 
         if len(all_projects_to_push) == 0:
             return True
@@ -88,6 +107,12 @@ class PushManager:
         all_pushed = True
 
         organization_id = self._organization_manager.try_get_working_organization_id()
+
+        def format_display_path(path: Path) -> str:
+            try:
+                return path.relative_to(Path.cwd()).as_posix()
+            except ValueError:
+                return str(path)
 
         # a library pushed for the project that uses it gets no encryption key from the command, so its plain local files
         # would replace its encrypted cloud files and remove its cloud encryption. A library encrypted with the key the
@@ -99,7 +124,7 @@ class PushManager:
             command_key_hash = get_project_key_hash(encryption_key)
         libraries_cloud_keys = {library: self._get_cloud_only_encryption_key(library, organization_id)
                                 for library in associated_libraries_to_push}
-        libraries_encrypted_only_in_cloud = "', '".join(library.relative_to(Path.cwd()).as_posix()
+        libraries_encrypted_only_in_cloud = "', '".join(format_display_path(library)
                                                          for library, key in libraries_cloud_keys.items()
                                                          if key is not None and key != command_key_hash)
         if libraries_encrypted_only_in_cloud != "":
@@ -116,14 +141,23 @@ class PushManager:
                 return encryption_action == ActionType.ENCRYPT
             return bool(self._project_config_manager.get_project_config(path).get("encrypted", False))
 
+        def references_encrypted_library(path: Path) -> bool:
+            libraries = self._project_config_manager.get_project_config(path).get("libraries")
+            # An invalid libraries value fails the push of that project, with the reason
+            for library in libraries if isinstance(libraries, list) else []:
+                try:
+                    if LeanLibraryReference(**library).path.expanduser().resolve() in encrypted_libraries:
+                        return True
+                except Exception:
+                    continue
+            return False
+
         encrypted_libraries = {library.expanduser().resolve() for library in associated_libraries_to_push
                                if is_pushed_encrypted(library)}
         if encrypted_libraries:
             unencrypted_users = "', '".join(
-                path.relative_to(Path.cwd()).as_posix() for path in all_projects_to_push
-                if not is_pushed_encrypted(path) and any(
-                    LeanLibraryReference(**library).path.expanduser().resolve() in encrypted_libraries
-                    for library in self._project_config_manager.get_project_config(path).get("libraries", [])))
+                format_display_path(path) for path in all_projects_to_push
+                if not is_pushed_encrypted(path) and references_encrypted_library(path))
             if unencrypted_users != "":
                 raise RuntimeError(f"The cloud doesn't let projects and libraries pushed without encryption use the encrypted libraries "
                                    f"pushed with them: '{unencrypted_users}'. Encrypt each of them locally with 'lean encrypt "
@@ -141,7 +175,10 @@ class PushManager:
             if is_current_directory:
                 relative_path = Path(".")
             else:
-                relative_path = path.relative_to(Path.cwd())
+                try:
+                    relative_path = path.relative_to(Path.cwd())
+                except ValueError:
+                    relative_path = path
             try:
                 if is_current_directory:
                     relative_path = self._get_project_relative_path(path)
@@ -154,6 +191,8 @@ class PushManager:
                 self._logger.warn(f"Cannot push '{relative_path}': {ex}")
                 if "write permission" in str(ex).lower():
                     self._logger.info("Please pull any required changes and push with --force")
+                if isinstance(ex, PartialPushError) or "write permission" not in str(ex).lower():
+                    self._possibly_partial_paths.append(path)
                 all_pushed = False
 
         return all_pushed
@@ -168,8 +207,12 @@ class PushManager:
         try:
             cloud_project = self._get_cloud_project(cloud_id, organization_id)
         except RequestFailedError as error:
+            try:
+                display_path = project.relative_to(Path.cwd()).as_posix()
+            except ValueError:
+                display_path = str(project)
             raise RuntimeError(
-                f"Cannot read cloud project for '{project.relative_to(Path.cwd()).as_posix()}': {error}") from error
+                f"Cannot read cloud project for '{display_path}': {error}") from error
         if project_config.get("encrypted", False) or not cloud_project.encrypted:
             return None
         return cloud_project.encryptionKey.id if cloud_project.encryptionKey else ''
@@ -177,12 +220,18 @@ class PushManager:
     def _get_local_libraries_cloud_ids(self, project_dir: Path) -> List[int]:
         project_config = self._project_config_manager.get_project_config(project_dir)
 
-        libraries_in_config = project_config.get("libraries", [])
+        libraries_in_config = project_config.get("libraries")
+        if libraries_in_config is None:
+            libraries_in_config = []
+        elif not isinstance(libraries_in_config, list):
+            from json import dumps
+            raise RuntimeError(f"'libraries' in its config.json must be a list or null, not {dumps(libraries_in_config)}")
         library_paths = []
         renamed_library_found = False
         for library in libraries_in_config:
             library_path = LeanLibraryReference(**library).path.expanduser().resolve()
-            pushed_library_path = self.pushed_project_paths.get(library_path, library_path)
+            pushed_library_path = self.pushed_project_paths.get(
+                library_path, self._renamed_project_paths.get(library_path, library_path))
             if pushed_library_path != library_path:
                 # The library was renamed when it was pushed before this project, so the reference follows it
                 library.update(LeanLibraryReference(name=pushed_library_path.name,
@@ -195,8 +244,12 @@ class PushManager:
         if renamed_library_found:
             project_config.set("libraries", libraries_in_config)
 
-        local_libraries_cloud_ids = [int(self._project_config_manager.get_project_config(path).get("cloud-id", None))
-                                     for path in library_paths]
+        local_libraries_cloud_ids = []
+        for path in library_paths:
+            cloud_id = self._project_config_manager.try_get_cloud_id(path)
+            if cloud_id is None:
+                raise RuntimeError(f"the library in '{path}' has no cloud id, or its config.json can't be read")
+            local_libraries_cloud_ids.append(int(cloud_id))
 
         return local_libraries_cloud_ids
 
@@ -277,6 +330,10 @@ class PushManager:
             self._project_manager.rename_project_and_contents(project_path, expected_correct_project_path)
             old_project_path = project_path
             project_path = expected_correct_project_path
+            for original_path, current_path in list(self._renamed_project_paths.items()):
+                if current_path == old_project_path:
+                    self._renamed_project_paths[original_path] = project_path
+            self._renamed_project_paths[old_project_path] = project_path
             local_name = valid_project_name
             project_name = valid_project_name
             project_config = self._project_config_manager.get_project_config(project_path)
@@ -420,7 +477,11 @@ class PushManager:
             update_args["python_venv"] = local_lean_venv
 
         update_args["files"] = self._get_files(project, encryption_action, encryption_key)
-        update_args["libraries"] = self._get_local_libraries_cloud_ids(project)
+        local_libraries = self._get_local_libraries_cloud_ids(project)
+        # Removing the cloud project's last libraries takes its own request, so an empty list is only sent for that. A
+        # config without the libraries key, such as after a pull that couldn't pull the libraries, keeps the cloud's
+        if len(local_libraries) > 0 or (len(cloud_project.libraries) > 0 and project_config.has("libraries")):
+            update_args["libraries"] = local_libraries
 
         # default value
         update_args["encryption_key"] = ''
@@ -444,8 +505,10 @@ class PushManager:
         if update_args != {}:
             try:
                 self._api_client.projects.update(cloud_project.projectId, **update_args)
-            except RequestFailedError as error:
-                if error.response.status_code != 413:
+            except Exception as error:
+                if not isinstance(error, RequestFailedError) or error.response.status_code != 413:
+                    if "write permission" in str(error).lower() and not isinstance(error, PartialPushError):
+                        self._raise_if_refused_update_changed_project(cloud_project, error)
                     raise
                 # projects/update checks a new encryption key before it writes any file, but the per-file path
                 # sends the key last, so a refused key would leave the cloud files encrypted or decrypted anyway
@@ -470,6 +533,26 @@ class PushManager:
                 updated_keys_str = ", ".join(updated_keys[:-1]) + f", and {updated_keys[-1]}"
 
             self._logger.info(f"Successfully updated {updated_keys_str} for '{cloud_project.name}'")
+
+    def _raise_if_refused_update_changed_project(self, cloud_project: QCProject, refusal: Exception) -> None:
+        """Raises a PartialPushError if the cloud applied part of an update before it refused it.
+
+        A collaboration lock can refuse the files of an update after the cloud renamed the project or changed its other
+        details, so only a refusal that left the project as it was means nothing was written.
+
+        :param cloud_project: the cloud project as it was before the update
+        :param refusal: the error the cloud refused the update with
+        """
+        compared_fields = {"name", "description", "parameters", "libraries", "leanVersionId", "leanEnvironment",
+                           "encryptionKey"}
+        try:
+            current_project = self._api_client.projects.get(cloud_project.projectId, cloud_project.organizationId)
+        except Exception as error:
+            raise PartialPushError(f"{refusal}. Reading the cloud project again to check that the refused update "
+                                   f"changed nothing failed: {error}") from refusal
+        if current_project.model_dump(include=compared_fields) != cloud_project.model_dump(include=compared_fields):
+            raise PartialPushError(f"{refusal}. The cloud applied part of the refused update, such as a rename, so the "
+                                   f"cloud project now mixes old and new details. Fix the problem and push again") from refusal
 
     def _push_one_by_one(self, cloud_project: QCProject, update_args: Dict[str, Any]) -> None:
         """Pushes a project that is too large for a single projects/update request, with one request per change.
@@ -515,11 +598,11 @@ class PushManager:
                 if index == 0:
                     raise RuntimeError(f"{description} failed, nothing was pushed: {error}") from error
                 if index == len(requests) - 1:
-                    raise RuntimeError(f"All files of '{cloud_project.name}' were pushed, but updating the project "
-                                       f"details failed. Fix the problem and push again. Error: {error}") from error
-                raise RuntimeError(f"Only part of '{cloud_project.name}' was pushed: {description} failed, so the "
-                                   f"cloud project now mixes old and new code. Fix the problem and push again. "
-                                   f"Error: {error}") from error
+                    raise PartialPushError(f"All files of '{cloud_project.name}' were pushed, but updating the project "
+                                            f"details failed. Fix the problem and push again. Error: {error}") from error
+                raise PartialPushError(f"Only part of '{cloud_project.name}' was pushed: {description} failed, so the "
+                                        f"cloud project now mixes old and new code. Fix the problem and push again. "
+                                        f"Error: {error}") from error
 
     def _get_cloud_project(self, project_id: int, organization_id: str) -> QCProject:
         project = next(iter(p for p in self._cloud_projects if p.projectId == project_id), None)

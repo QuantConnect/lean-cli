@@ -200,7 +200,7 @@ def test_cloud_backtest_pushes_nothing_when_project_does_not_exist_locally() -> 
 
     assert result.exit_code == 0
 
-    push_manager.push_projects.assert_not_called()
+    push_manager.push_project_before_run.assert_not_called()
 
 
 def test_cloud_backtest_aborts_when_push_of_project_with_cloud_id_fails() -> None:
@@ -265,7 +265,25 @@ def test_cloud_backtest_aborts_when_input_matches_no_cloud_project() -> None:
     result = CliRunner().invoke(lean, ["cloud", "backtest", "Fake Project"])
 
     assert result.exit_code != 0
+    assert 'No project with the given name or id "Fake Project" found' in str(result.exception)
 
+    cloud_runner.run_backtest.assert_not_called()
+
+
+def test_cloud_backtest_shows_why_a_push_is_refused() -> None:
+    create_fake_lean_cli_directory()
+
+    cloud_runner = mock.Mock()
+    initialize_container(api_client_to_use=mock.Mock(), cloud_runner_to_use=cloud_runner)
+
+    refused = RuntimeError("The cloud doesn't let projects and libraries pushed without encryption use the encrypted "
+                           "libraries pushed with them: 'Python Project'")
+    with mock.patch.object(container.cloud_project_manager, "get_cloud_project", side_effect=refused):
+        result = CliRunner().invoke(lean, ["cloud", "backtest", "Python Project", "--push"])
+
+    assert result.exit_code != 0
+    assert result.exception is refused
+    cloud_runner.compile_project.assert_not_called()
     cloud_runner.run_backtest.assert_not_called()
 
 

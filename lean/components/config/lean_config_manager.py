@@ -278,7 +278,7 @@ class LeanConfigManager:
             # Add libraries paths to python project
             project_language = project_config.get("algorithm-language", None)
             if project_language == "Python":
-                library_references = project_config.get("libraries", [])
+                library_references = project_config.get("libraries") or []
                 python_paths = config.get("python-additional-paths", [])
                 python_paths.extend([(Path("/") / library["path"]).as_posix() for library in library_references])
                 if len(python_paths) > 0:

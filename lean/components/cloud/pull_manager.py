@@ -317,7 +317,7 @@ class PullManager:
                                                       cloud_libraries_paths: List[Path]) -> None:
 
         project_config = self._project_config_manager.get_project_config(project_dir)
-        local_libraries = project_config.get("libraries", [])
+        local_libraries = project_config.get("libraries") or []
         cloud_library_relative_paths = [library_dir.relative_to(Path.cwd()) for library_dir in cloud_libraries_paths]
         libraries_to_remove = [LeanLibraryReference(**library_reference)
                                for library_reference in local_libraries
@@ -345,6 +345,12 @@ class PullManager:
 
             # Remove library references locally if they were removed in the cloud
             self._remove_local_library_references_from_project(path, cloud_libraries_paths)
+
+            # Only pulled libraries are referenced, as a push uploads a referenced library and would delete cloud files
+            # a failed pull didn't write. When none of the cloud project's libraries were pulled, the config is left
+            # without libraries, like after a first pull, so the next push keeps them in the cloud project
+            if len(libraries) > 0 and len(cloud_libraries_paths) == 0:
+                self._project_config_manager.get_project_config(path).delete("libraries")
 
             # Restore the project to automatically enable local auto-complete
             try:

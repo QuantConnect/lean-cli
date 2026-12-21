@@ -374,9 +374,20 @@ class ProjectManager:
         if seen_projects is None:
             seen_projects = [project_dir]
 
-        project_config = self._project_config_manager.get_project_config(project_dir)
-        libraries_in_config = project_config.get("libraries", [])
-        libraries = [LeanLibraryReference(**library).path.expanduser().resolve() for library in libraries_in_config]
+        # Not read through Storage, which deletes a config.json it can't parse
+        project_config = self._project_config_manager.try_read_project_config(project_dir) or {}
+        # null means no libraries, and an invalid value fails the push of the project instead, with the reason
+        libraries_in_config = project_config.get("libraries")
+        if not isinstance(libraries_in_config, list):
+            libraries_in_config = []
+        libraries = []
+        for library in libraries_in_config:
+            try:
+                libraries.append(LeanLibraryReference(**library).path.expanduser().resolve())
+            except Exception:
+                # An invalid reference in a library fails that library's push instead of the whole push
+                if len(seen_projects) == 1:
+                    raise
         referenced_libraries = []
 
         for library_path in libraries:
@@ -385,6 +396,9 @@ class ProjectManager:
                 continue
 
             seen_projects.append(library_path)
+            # A library whose config.json can't be read is left out, and the push of its users fails with the reason
+            if self._project_config_manager.try_read_project_config(library_path) is None:
+                continue
             referenced_libraries.extend(self._get_project_libraries(library_path, seen_projects))
             referenced_libraries.append(library_path)
 
