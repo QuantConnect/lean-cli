@@ -17,8 +17,10 @@ import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic, sleep
 from unittest import mock
 
+import pytest
 from textual.widgets import TabbedContent
 
 from lean.container import container
@@ -223,11 +225,11 @@ async def _settle(app: LeanApp, pilot) -> None:
 
 async def _settle_results(app: LeanApp, pilot) -> None:
     """Waits for the results screen to load, while the command it runs is still going."""
-    for _ in range(3):
-        # An empty list makes wait_for_complete wait for every worker, including the command's
-        result_workers = [w for w in app.workers if w.group == "result"]
-        if result_workers:
-            await app.workers.wait_for_complete(result_workers)
+    # Not awaiting the result workers, as the cloud backtest id cancels the pending backtest's load
+    deadline = monotonic() + 4  # Before the fake commands stop waiting, after 5 seconds
+    await pilot.pause()
+    while isinstance(app.screen.live_source, PendingCloudBacktest) or any(w.group == "result" for w in app.workers):
+        assert monotonic() < deadline, "The results screen did not load"
         await pilot.pause()
 
 
@@ -375,7 +377,7 @@ def test_quitting_does_not_force_a_command_that_is_already_stopping() -> None:
     _run_app(test, logged_in=True)
 
 
-def _stop_cloud_backtest(answer: str):
+def _stop_cloud_backtest(answer: str, id_delay: float = 0, pending_load_seconds: float = 0):
     """Runs a cloud backtest, presses x once it has its id and answers the question, returning the API mock."""
     async def test(app: LeanApp, pilot) -> None:
         mock_cloud_api(create_cloud_backtest(completed=False, progress=0.5))
@@ -383,11 +385,13 @@ def _stop_cloud_backtest(answer: str):
         finish = threading.Event()
 
         def fake_run(on_line):
+            sleep(id_delay)
             on_line(f"Backtest url: https://www.quantconnect.com/project/123/{BACKTEST_ID}")
             finish.wait(5)
             return 1
 
-        with mock.patch.object(ui_app, "CommandProcess") as command_process:
+        with mock.patch.object(ui_app, "CommandProcess") as command_process, \
+                mock.patch.object(PendingCloudBacktest, "load", side_effect=lambda: sleep(pending_load_seconds)):
             command_process.return_value.run.side_effect = fake_run
             command_process.return_value.stop_requested = False
             command_process.return_value.stop.side_effect = finish.set
@@ -405,8 +409,10 @@ def _stop_cloud_backtest(answer: str):
     return test.delete_calls
 
 
-def test_stopping_a_cloud_backtest_can_delete_it() -> None:
-    assert _stop_cloud_backtest("y") == [mock.call(123, BACKTEST_ID)]
+@pytest.mark.parametrize("id_delay,pending_load_seconds", [(0, 0), (0.5, 0), (0.5, 1)],
+                         ids=["early-id", "late-id", "id-during-slow-pending-load"])
+def test_stopping_a_cloud_backtest_can_delete_it(id_delay: float, pending_load_seconds: float) -> None:
+    assert _stop_cloud_backtest("y", id_delay, pending_load_seconds) == [mock.call(123, BACKTEST_ID)]
 
 
 def test_stopping_a_cloud_backtest_can_keep_it_running() -> None:
