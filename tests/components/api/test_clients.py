@@ -240,7 +240,9 @@ def test_account_client_get_organization() -> None:
     all_organizations = organization_client.get_all()
     assert next(x.id for x in all_organizations if x.preferred) == preferred_organization.organizationId
 
-    assert preferred_organization == specific_organization
+    # creditBalance changes whenever credit is spent between the two reads
+    assert preferred_organization.model_dump(exclude={"creditBalance"}) == \
+           specific_organization.model_dump(exclude={"creditBalance"})
 
 
 def test_organization_client_get_details() -> None:
