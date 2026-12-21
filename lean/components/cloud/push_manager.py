@@ -80,6 +80,19 @@ class PushManager:
         libraries = self._project_manager.get_project_libraries(project)
         return self.push_projects([project], libraries, encryption_action, encryption_key, force)
 
+    def push_project_before_run(self, project: Path) -> bool:
+        """Pushes a project and its libraries before a cloud command compiles and runs it.
+
+        Like `lean cloud push`, a library refused before any cloud write only gets a warning,
+        so the run uses the library's current cloud code.
+
+        :param project: path to the directory containing the local project that needs to be pushed
+        :return: False if the project itself could not be pushed, or a library was only partly uploaded
+                 and running it would mix old and new library code
+        """
+        self.push_project(project)
+        return project in self.pushed_project_paths and len(self.partial_push_paths) == 0
+
     def push_projects(self, projects_to_push: List[Path], associated_libraries_to_push: Optional[List[Path]]=[], encryption_action: Optional[ActionType]=None, encryption_key: Optional[Path]=None, force: Optional[bool]=False) -> bool:
         """Pushes the given projects from the local drive to the cloud.
 

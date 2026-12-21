@@ -79,12 +79,7 @@ class CloudProjectManager:
         local_path = Path.cwd() / input
         if self._project_config_manager.try_get_project_config(local_path):
             if push:
-                # Like `lean cloud push`, a library refused before any cloud write is only a warning,
-                # but a failed project push or a partial library upload stops before compiling
-                if not self._push_manager.push_project(local_path) and (
-                        not isinstance(self._push_manager.pushed_project_paths, dict)
-                        or local_path not in self._push_manager.pushed_project_paths
-                        or bool(getattr(self._push_manager, "partial_push_paths", False))):
+                if not self._push_manager.push_project_before_run(local_path):
                     raise PushFailedError(input)
 
                 local_path = self._push_manager.pushed_project_paths[local_path]
@@ -116,10 +111,7 @@ class CloudProjectManager:
                     if renamed_path and (renamed_path == Path.cwd() or Path.cwd() in renamed_path.parents):
                         local_path = renamed_path
                 if local_path.exists():
-                    if not self._push_manager.push_project(local_path) and (
-                            not isinstance(self._push_manager.pushed_project_paths, dict)
-                            or local_path not in self._push_manager.pushed_project_paths
-                            or bool(getattr(self._push_manager, "partial_push_paths", False))):
+                    if not self._push_manager.push_project_before_run(local_path):
                         raise PushFailedError(input)
                     return (self._api_client.projects.get(cloud_project.projectId, organization_id),
                             self._push_manager.pushed_project_paths[local_path])
