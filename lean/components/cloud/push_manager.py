@@ -463,7 +463,10 @@ class PushManager:
             update_args["python_venv"] = local_lean_venv
 
         update_args["files"] = self._get_files(project, encryption_action, encryption_key)
-        update_args["libraries"] = self._get_local_libraries_cloud_ids(project)
+        local_libraries = self._get_local_libraries_cloud_ids(project)
+        # Removing the cloud project's last libraries takes its own request, so an empty list is only sent for that
+        if len(local_libraries) > 0 or len(cloud_project.libraries) > 0:
+            update_args["libraries"] = local_libraries
 
         # default value
         update_args["encryption_key"] = ''

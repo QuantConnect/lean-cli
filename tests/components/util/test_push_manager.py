@@ -149,7 +149,11 @@ def test_push_projects_pushes_libraries_referenced_by_the_projects() -> None:
 
     for i, (args, kwargs) in enumerate(update_call_args_list):
         assert args[0] == expected_update_call_arguments[i]["project_id"]
-        assert "libraries" in kwargs and kwargs["libraries"] == expected_update_call_arguments[i]["libraries"]
+        if expected_update_call_arguments[i]["libraries"] == []:
+            # Without libraries locally or in the cloud, the update sends none
+            assert "libraries" not in kwargs
+        else:
+            assert kwargs["libraries"] == expected_update_call_arguments[i]["libraries"]
 
 
 def test_push_projects_removes_libraries_in_the_cloud() -> None:
@@ -269,7 +273,11 @@ def test_push_projects_adds_and_removes_libraries_simultaneously() -> None:
 
     for i, (args, kwargs) in enumerate(update_call_args_list):
         assert args[0] == expected_update_call_arguments[i]["project_id"]
-        assert "libraries" in kwargs and kwargs["libraries"] == expected_update_call_arguments[i]["libraries"]
+        if expected_update_call_arguments[i]["libraries"] == []:
+            # Without libraries locally or in the cloud, the update sends none
+            assert "libraries" not in kwargs
+        else:
+            assert kwargs["libraries"] == expected_update_call_arguments[i]["libraries"]
 
 
 def test_push_projects_pushes_lean_engine_version() -> None:

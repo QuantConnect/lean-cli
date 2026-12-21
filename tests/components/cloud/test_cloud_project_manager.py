@@ -661,15 +661,29 @@ def test_get_cloud_project_push_continues_when_renamed_library_update_is_refused
     assert api_client.projects.update.call_args.kwargs["libraries"] == [2]
 
 
-def test_project_client_update_sends_empty_libraries_on_the_wire() -> None:
-    from urllib.parse import urlencode
+def test_project_client_update_removes_the_last_libraries_with_a_json_request() -> None:
     from lean.components.api.project_client import ProjectClient
 
     api = mock.Mock()
-    ProjectClient(api).update(1, libraries=[])
+    ProjectClient(api).update(1, files=[], libraries=[])
+
+    # A form request can't hold an empty list, so it leaves the libraries out and a JSON request removes them
+    assert api.post.call_count == 2
+    form_endpoint, form_payload = api.post.call_args_list[0].args
+    assert form_endpoint == "projects/update"
+    assert api.post.call_args_list[0].kwargs == {"data_as_json": False}
+    assert not any(key.startswith("libraries") for key in form_payload)
+    assert api.post.call_args_list[1].args == ("projects/update", {"projectId": 1, "libraries": []})
+    assert api.post.call_args_list[1].kwargs == {}
+
+
+@pytest.mark.parametrize("libraries", [None, [2, 3]])
+def test_project_client_update_sends_one_request_unless_removing_the_last_libraries(libraries) -> None:
+    from lean.components.api.project_client import ProjectClient
+
+    api = mock.Mock()
+    ProjectClient(api).update(1, files=[], libraries=libraries)
 
     api.post.assert_called_once()
-    endpoint, payload = api.post.call_args.args
-    assert endpoint == "projects/update"
-    assert api.post.call_args.kwargs == {"data_as_json": False}
-    assert "libraries=" in urlencode(payload, doseq=True)
+    payload = api.post.call_args.args[1]
+    assert [payload[key] for key in payload if key.startswith("libraries")] == (libraries or [])

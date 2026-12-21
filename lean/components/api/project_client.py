@@ -130,11 +130,8 @@ class ProjectClient:
                 request_parameters["files"] = []
 
         if libraries is not None:
-            if len(libraries) > 0:
-                for index, library in enumerate(libraries):
-                    request_parameters[f"libraries[{index}]"] = library
-            else:
-                request_parameters["libraries"] = ""
+            for index, library in enumerate(libraries):
+                request_parameters[f"libraries[{index}]"] = library
 
         if encryption_key is not None:
             request_parameters["encryptionKey"] = encryption_key
@@ -143,6 +140,10 @@ class ProjectClient:
             request_parameters["codeSourceId"] = code_source_id
 
         self._api.post("projects/update", request_parameters, data_as_json=False)
+
+        if libraries is not None and len(libraries) == 0:
+            # A form request can't hold an empty list, so the API only removes the last libraries from JSON
+            self._api.post("projects/update", {"projectId": project_id, "libraries": []})
 
     def delete(self, project_id: int) -> None:
         """Deletes an existing project.
