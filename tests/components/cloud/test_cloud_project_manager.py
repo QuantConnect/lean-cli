@@ -410,7 +410,7 @@ def test_get_cloud_project_and_local_path_returns_the_directory_a_push_of_a_proj
            (cloud_project, Path.cwd() / "Unsafe Project")
 
 
-@pytest.mark.parametrize("config_content", [None, '{"cloud-id": 21}', '{\n// application setting\n"cloud-id": 20\n}'])
+@pytest.mark.parametrize("config_content", [None, '{"cloud-id": 21}', '{"cloud-id": 20,,}'])
 def test_get_cloud_project_and_local_path_returns_no_directory_for_a_project_without_local_counterpart(
         config_content: str) -> None:
     create_fake_lean_cli_directory()
@@ -429,6 +429,25 @@ def test_get_cloud_project_and_local_path_returns_no_directory_for_a_project_wit
     assert container.cloud_project_manager.get_cloud_project_and_local_path("20", push=False) == (cloud_project, None)
     if config_content is not None:
         assert config_path.read_text() == config_content
+
+
+def test_get_cloud_project_and_local_path_finds_local_project_with_a_hand_edited_config() -> None:
+    create_fake_lean_cli_directory()
+    config_content = '{\n// edited by hand\n"cloud-id": 20,\n}'
+    config_path = Path.cwd() / "Cloud Project" / "config.json"
+    config_path.parent.mkdir()
+    config_path.write_text(config_content)
+
+    cloud_project = create_api_project(20, "Cloud Project")
+
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [cloud_project]
+
+    initialize_container(api_client_to_use=api_client)
+
+    assert container.cloud_project_manager.get_cloud_project_and_local_path("20", push=False) == \
+           (cloud_project, Path.cwd() / "Cloud Project")
+    assert config_path.read_text() == config_content
 
 
 def test_get_cloud_project_and_local_path_pushes_current_nested_project_directory() -> None:

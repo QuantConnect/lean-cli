@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -175,7 +176,8 @@ def test_get_project_id_from_project_config_returns_minus_one_without_a_project_
     (b'{"period": 30}', {"period": 30}),
     (b"", None),
     (b"{not valid json", None),
-    (b'{\n    // comment\n    "period": 30\n}\n', None),
+    (b'{\n    // comment\n    "period": 30\n}\n', {"period": 30}),
+    (b'{"period": 30,}', {"period": 30}),
     (b"[1, 2, 3]", None),
     (b'"text"', None),
     (b"42", None),
@@ -232,7 +234,7 @@ def test_try_read_project_config_handles_missing_directory_and_readonly_config()
     (b'{"parameters": {"fast": "10"}}', False),
     (b'{"local-id": 123456789}', False),
     (b"{}", False),
-    (b'{\n    // comment\n    "algorithm-language": "Python"\n}\n', False),
+    (b'{\n    // comment\n    "algorithm-language": "Python"\n}\n', True),
     (b"{not valid json", False),
     (b"[1, 2, 3]", False),
     (b"\xff\xfe\x00", False),
@@ -263,3 +265,32 @@ def test_is_project_directory_returns_false_without_config_file() -> None:
     assert project_config_manager.is_project_directory(dir_config) is False
     assert (dir_config / "config.json").is_dir()
 
+
+
+def test_get_project_config_reads_hand_edited_config() -> None:
+    project_directory = Path.cwd() / "Project"
+    project_directory.mkdir()
+    (project_directory / "config.json").write_text('{\n    // edited by hand\n    "cloud-id": 42,\n}\n', encoding="utf-8")
+
+    project_config = ProjectConfigManager(XMLManager()).get_project_config(project_directory)
+    assert project_config.get("cloud-id") == 42
+
+    project_config.set("description", "edited")
+    assert json.loads((project_directory / "config.json").read_text(encoding="utf-8")) == {"cloud-id": 42,
+                                                                                         "description": "edited"}
+
+
+@pytest.mark.parametrize("raw_content", [b'{"cloud-id": 42,,}', b"[1, 2, 3]", b"\xff\xfe\x00"])
+def test_get_project_config_raises_and_keeps_config_it_cannot_read(raw_content: bytes) -> None:
+    project_directory = Path.cwd() / "Project"
+    project_directory.mkdir()
+    config_file = project_directory / "config.json"
+    config_file.write_bytes(raw_content)
+
+    project_config_manager = ProjectConfigManager(XMLManager())
+    with pytest.raises(RuntimeError, match="Cannot read"):
+        project_config_manager.get_project_config(project_directory)
+    with pytest.raises(RuntimeError, match="Cannot read"):
+        project_config_manager.try_get_project_config(project_directory)
+
+    assert config_file.read_bytes() == raw_content

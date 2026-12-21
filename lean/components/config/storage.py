@@ -15,6 +15,21 @@ from pathlib import Path
 from typing import Any
 
 
+def parse_json(content: str) -> Any:
+    """Parses JSON, also accepting what hand edits can leave in it, such as comments and trailing commas.
+
+    :param content: the JSON to parse
+    :return: the parsed value
+    """
+    from json import loads
+
+    try:
+        return loads(content)
+    except ValueError:
+        from json5 import loads as loads_json5
+        return loads_json5(content)
+
+
 def safe_save(data: str, path: Path, _retry: int = 0):
     from uuid import uuid4
     from shutil import move
@@ -52,23 +67,24 @@ def safe_save(data: str, path: Path, _retry: int = 0):
 class Storage:
     """A Storage instance manages the data in a single JSON file."""
 
-    def __init__(self, file: str) -> None:
+    def __init__(self, file: str, delete_if_unreadable: bool = True) -> None:
         """Creates a new Storage instance.
 
         :param file: the path to the file this Storage instance should manage
+        :param delete_if_unreadable: True to delete a file that doesn't hold a JSON object and start empty,
+                                     False to raise an error and keep the file, for files users edit
         """
-        from json import loads
-
         self.file = Path(file)
 
         if self.file.exists():
             try:
                 content = self.file.read_text(encoding="utf-8")
-                if content:
-                    self._data = loads(content)
-                else:
-                    self._data = {}
-            except:
+                self._data = parse_json(content) if content else {}
+                if not isinstance(self._data, dict):
+                    raise ValueError("it doesn't hold a JSON object")
+            except Exception as error:
+                if not delete_if_unreadable:
+                    raise RuntimeError(f"Cannot read '{self.file}', fix it and try again: {error}") from error
                 # Could happen rarely due to concurrency or unexpected failures, so if it does let's recover
                 self.file.unlink()
                 self._data = {}

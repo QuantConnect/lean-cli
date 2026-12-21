@@ -14,6 +14,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from lean.components.config.storage import Storage
 
 
@@ -140,3 +142,30 @@ def test_safe_save_gives_up_after_retries_when_the_lock_file_is_never_released()
 
     assert sleep.call_count == 11
     assert not path.exists()
+
+
+def test_storage_reads_comments_and_trailing_commas() -> None:
+    path = Path.cwd() / "config.json"
+    path.write_text('{\n    // comment\n    "key": "value",\n}\n', encoding="utf-8")
+
+    assert Storage(str(path)).get("key") == "value"
+
+
+def test_storage_deletes_file_it_cannot_read_by_default() -> None:
+    path = Path.cwd() / "config.json"
+    path.write_text('{"key": "value",,}', encoding="utf-8")
+
+    storage = Storage(str(path))
+
+    assert storage.is_empty()
+    assert not path.exists()
+
+
+def test_storage_raises_and_keeps_file_it_cannot_read_when_asked() -> None:
+    path = Path.cwd() / "config.json"
+    path.write_text('{"key": "value",,}', encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Cannot read"):
+        Storage(str(path), delete_if_unreadable=False)
+
+    assert path.read_text(encoding="utf-8") == '{"key": "value",,}'
