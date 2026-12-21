@@ -223,6 +223,36 @@ def test_pull_removes_library_references() -> None:
     library_manager.remove_lean_library_from_project.assert_called_once_with(project_path, library_path, True)
 
 
+def test_pull_keeps_reference_to_library_the_cloud_project_uses_that_could_not_be_pulled() -> None:
+    create_fake_lean_cli_directory()
+
+    test_project = create_api_project(1000, "Python Project")
+    library = create_api_project(1001, "Library/Python Library")
+    _add_libraries_to_cloud_project(test_project, [library])
+
+    project_path = Path.cwd() / "Python Project"
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", test_project.projectId)
+    library_path = Path.cwd() / "Library" / "Python Library"
+    container.project_config_manager.get_project_config(library_path).set("cloud-id", library.projectId)
+    _add_local_library_to_local_project(project_path, library_path)
+
+    def get_all(project_id: int):
+        if project_id == library.projectId:
+            raise RuntimeError("Cannot write the library's files")
+        return []
+
+    api_client = mock.Mock()
+    api_client.files.get_all = mock.MagicMock(side_effect=get_all)
+    api_client.lean.environments = mock.MagicMock(return_value=create_lean_environments())
+
+    library_manager = mock.Mock()
+    pull_manager = _create_pull_manager(api_client, container.project_config_manager, library_manager)
+    pull_manager.pull_projects([test_project], [test_project, library])
+
+    # Removing the reference would make the next push remove the library from the cloud project
+    library_manager.remove_lean_library_from_project.assert_not_called()
+
+
 def test_pull_adds_and_removes_library_references_simultaneously() -> None:
     create_fake_lean_cli_directory()
 

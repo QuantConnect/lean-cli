@@ -376,7 +376,10 @@ class ProjectManager:
 
         # Not read through Storage, which deletes a config.json it can't parse
         project_config = self._project_config_manager.try_read_project_config(project_dir) or {}
-        libraries_in_config = project_config.get("libraries") or []
+        # null means no libraries, and an invalid value fails the push of the project instead, with the reason
+        libraries_in_config = project_config.get("libraries")
+        if not isinstance(libraries_in_config, list):
+            libraries_in_config = []
         libraries = []
         for library in libraries_in_config:
             try:

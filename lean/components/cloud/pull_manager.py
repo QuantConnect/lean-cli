@@ -314,14 +314,19 @@ class PullManager:
 
     def _remove_local_library_references_from_project(self,
                                                       project_dir: Path,
-                                                      cloud_libraries_paths: List[Path]) -> None:
+                                                      cloud_libraries_paths: List[Path],
+                                                      cloud_library_ids: List[int]) -> None:
 
         project_config = self._project_config_manager.get_project_config(project_dir)
         local_libraries = project_config.get("libraries") or []
         cloud_library_relative_paths = [library_dir.relative_to(Path.cwd()) for library_dir in cloud_libraries_paths]
+        # A library the cloud project still uses keeps its reference when it couldn't be pulled, so the next push
+        # doesn't remove it from the cloud project
         libraries_to_remove = [LeanLibraryReference(**library_reference)
                                for library_reference in local_libraries
-                               if Path(library_reference["path"]) not in cloud_library_relative_paths]
+                               if Path(library_reference["path"]) not in cloud_library_relative_paths and
+                               self._project_config_manager.try_get_cloud_id(
+                                   Path.cwd() / library_reference["path"]) not in cloud_library_ids]
 
         if len(libraries_to_remove) > 0:
             self._logger.info(f"Removing local library references from project {project_dir.name}")
@@ -344,7 +349,7 @@ class PullManager:
             self._add_local_library_references_to_project(path, cloud_libraries_paths)
 
             # Remove library references locally if they were removed in the cloud
-            self._remove_local_library_references_from_project(path, cloud_libraries_paths)
+            self._remove_local_library_references_from_project(path, cloud_libraries_paths, libraries)
 
             # Restore the project to automatically enable local auto-complete
             try:

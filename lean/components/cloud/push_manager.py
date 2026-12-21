@@ -142,7 +142,9 @@ class PushManager:
             return bool(self._project_config_manager.get_project_config(path).get("encrypted", False))
 
         def references_encrypted_library(path: Path) -> bool:
-            for library in self._project_config_manager.get_project_config(path).get("libraries") or []:
+            libraries = self._project_config_manager.get_project_config(path).get("libraries")
+            # An invalid libraries value fails the push of that project, with the reason
+            for library in libraries if isinstance(libraries, list) else []:
                 try:
                     if LeanLibraryReference(**library).path.expanduser().resolve() in encrypted_libraries:
                         return True
@@ -218,7 +220,12 @@ class PushManager:
     def _get_local_libraries_cloud_ids(self, project_dir: Path) -> List[int]:
         project_config = self._project_config_manager.get_project_config(project_dir)
 
-        libraries_in_config = project_config.get("libraries") or []
+        libraries_in_config = project_config.get("libraries")
+        if libraries_in_config is None:
+            libraries_in_config = []
+        elif not isinstance(libraries_in_config, list):
+            from json import dumps
+            raise RuntimeError(f"'libraries' in its config.json must be a list or null, not {dumps(libraries_in_config)}")
         library_paths = []
         renamed_library_found = False
         for library in libraries_in_config:
@@ -498,8 +505,10 @@ class PushManager:
         if update_args != {}:
             try:
                 self._api_client.projects.update(cloud_project.projectId, **update_args)
-            except RequestFailedError as error:
-                if error.response.status_code != 413:
+            except Exception as error:
+                if not isinstance(error, RequestFailedError) or error.response.status_code != 413:
+                    if "write permission" in str(error).lower() and not isinstance(error, PartialPushError):
+                        self._raise_if_refused_update_changed_project(cloud_project, error)
                     raise
                 # projects/update checks a new encryption key before it writes any file, but the per-file path
                 # sends the key last, so a refused key would leave the cloud files encrypted or decrypted anyway
@@ -524,6 +533,26 @@ class PushManager:
                 updated_keys_str = ", ".join(updated_keys[:-1]) + f", and {updated_keys[-1]}"
 
             self._logger.info(f"Successfully updated {updated_keys_str} for '{cloud_project.name}'")
+
+    def _raise_if_refused_update_changed_project(self, cloud_project: QCProject, refusal: Exception) -> None:
+        """Raises a PartialPushError if the cloud applied part of an update before it refused it.
+
+        A collaboration lock can refuse the files of an update after the cloud renamed the project or changed its other
+        details, so only a refusal that left the project as it was means nothing was written.
+
+        :param cloud_project: the cloud project as it was before the update
+        :param refusal: the error the cloud refused the update with
+        """
+        compared_fields = {"name", "description", "parameters", "libraries", "leanVersionId", "leanEnvironment",
+                           "encryptionKey"}
+        try:
+            current_project = self._api_client.projects.get(cloud_project.projectId, cloud_project.organizationId)
+        except Exception as error:
+            raise PartialPushError(f"{refusal}. Reading the cloud project again to check that the refused update "
+                                   f"changed nothing failed: {error}") from refusal
+        if current_project.model_dump(include=compared_fields) != cloud_project.model_dump(include=compared_fields):
+            raise PartialPushError(f"{refusal}. The cloud applied part of the refused update, such as a rename, so the "
+                                   f"cloud project now mixes old and new details. Fix the problem and push again") from refusal
 
     def _push_one_by_one(self, cloud_project: QCProject, update_args: Dict[str, Any]) -> None:
         """Pushes a project that is too large for a single projects/update request, with one request per change.
