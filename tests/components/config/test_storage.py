@@ -14,6 +14,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from lean.components.config.storage import Storage
 
 
@@ -139,4 +141,27 @@ def test_safe_save_gives_up_after_retries_when_the_lock_file_is_never_released()
         safe_save(data="{}", path=path)
 
     assert sleep.call_count == 11
+    assert not path.exists()
+
+
+def test_storage_reads_comments_and_trailing_commas_when_lenient() -> None:
+    path = Path.cwd() / "config.json"
+    path.write_text('{\n    // comment\n    "key": "value",\n}\n', encoding="utf-8")
+
+    assert Storage(str(path), lenient=True).get("key") == "value"
+
+
+@pytest.mark.parametrize("lenient,content", [(False, '{"key": "value",}'),
+                                              (True, '{"key": "value",,}'),
+                                              # Only an object is read leniently
+                                              (True, '// reset\nnull\n'),
+                                              (True, '// list\n[1, 2]\n')])
+def test_storage_deletes_file_it_cannot_read(lenient: bool, content: str) -> None:
+    path = Path.cwd() / "config.json"
+    # Comments and trailing commas are only read by a lenient Storage, which is for files users edit
+    path.write_text(content, encoding="utf-8")
+
+    storage = Storage(str(path), lenient=lenient)
+
+    assert storage.is_empty()
     assert not path.exists()

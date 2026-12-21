@@ -15,6 +15,25 @@ from pathlib import Path
 from typing import Any
 
 
+def parse_json(content: str) -> Any:
+    """Parses JSON, also accepting an object with what hand edits can leave in it, such as comments and trailing commas.
+
+    :param content: the JSON to parse
+    :return: the parsed value
+    """
+    from json import loads
+
+    try:
+        return loads(content)
+    except ValueError:
+        from json5 import loads as loads_json5
+        value = loads_json5(content)
+        # Only a config object is read leniently, anything else stays as invalid as it was
+        if not isinstance(value, dict):
+            raise ValueError("the content is not valid JSON")
+        return value
+
+
 def safe_save(data: str, path: Path, _retry: int = 0):
     from uuid import uuid4
     from shutil import move
@@ -52,10 +71,11 @@ def safe_save(data: str, path: Path, _retry: int = 0):
 class Storage:
     """A Storage instance manages the data in a single JSON file."""
 
-    def __init__(self, file: str) -> None:
+    def __init__(self, file: str, lenient: bool = False) -> None:
         """Creates a new Storage instance.
 
         :param file: the path to the file this Storage instance should manage
+        :param lenient: True to also accept comments and trailing commas, for files users edit by hand
         """
         from json import loads
 
@@ -65,7 +85,7 @@ class Storage:
             try:
                 content = self.file.read_text(encoding="utf-8")
                 if content:
-                    self._data = loads(content)
+                    self._data = parse_json(content) if lenient else loads(content)
                 else:
                     self._data = {}
             except:
