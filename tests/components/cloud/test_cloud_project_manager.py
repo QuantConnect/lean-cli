@@ -627,6 +627,58 @@ def test_get_cloud_project_push_stops_when_library_update_may_have_written_part_
     assert [call.args[0] for call in api_client.projects.update.call_args_list] == [2, 1]
 
 
+@pytest.mark.parametrize("pulled_library_files", [[], ["Library.py"]])
+def test_push_after_pull_that_could_not_pull_the_library_keeps_its_cloud_files_and_link(pulled_library_files) -> None:
+    from lean.models.api import QCFullFile
+    from tests.test_helpers import create_lean_environments
+
+    create_fake_lean_cli_directory()
+    project_path = Path.cwd() / "Python Project"
+    library_path = Path.cwd() / "Library" / "Python Library"
+
+    project_cloud_project = create_api_project(1, "Python Project")
+    library_cloud_project = create_api_project(2, "Library/Python Library")
+    project_cloud_project.libraries = [QCProjectLibrary(projectId=2, libraryName="Python Library",
+                                                         ownerName="owner", access=True)]
+    now = project_cloud_project.modified
+
+    def cloud_file(name: str) -> QCFullFile:
+        return QCFullFile(name=name, content=f"# {name}\n", modified=now, isLibrary=False)
+
+    def get_all_files(project_id: int):
+        if project_id == 1:
+            return [cloud_file("main.py")]
+        if pulled_library_files:
+            # The library pulls its first files, then fails on a cloud file it can't write locally
+            for name in pulled_library_files:
+                (library_path / name).write_text(f"# {name}\n", encoding="utf-8")
+        raise RuntimeError("Cannot write 'extras/sizing.py'")
+
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [project_cloud_project, library_cloud_project]
+    api_client.projects.get.side_effect = lambda project_id, _: {1: project_cloud_project,
+                                                                 2: library_cloud_project}[project_id]
+    api_client.files.get_all.side_effect = get_all_files
+    api_client.lean.environments.return_value = create_lean_environments()
+    initialize_container(api_client_to_use=api_client)
+
+    # A repeat pull: the project already references the library
+    container.project_config_manager.get_project_config(project_path).set("cloud-id", 1)
+    container.project_config_manager.get_project_config(library_path).set("cloud-id", 2)
+    container.library_manager.add_lean_library_reference_to_project(project_path, library_path)
+
+    container.pull_manager.pull_projects([project_cloud_project], [project_cloud_project, library_cloud_project])
+
+    assert not container.project_config_manager.get_project_config(project_path).has("libraries")
+
+    container.push_manager.push_project(project_path)
+
+    # The library isn't uploaded, which would delete the cloud files the pull didn't write, and its link is kept
+    assert [call.args[0] for call in api_client.projects.update.call_args_list] == [1]
+    assert "libraries" not in api_client.projects.update.call_args.kwargs
+    api_client.files.delete.assert_not_called()
+
+
 def test_get_cloud_project_push_stops_when_locked_library_update_applied_a_rename() -> None:
     from lean.models.errors import RequestFailedError
 
