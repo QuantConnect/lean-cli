@@ -38,7 +38,7 @@ class ProjectConfigManager:
         :return: the Storage instance containing the project-specific configuration of the given project
         """
         if self.get_project_config(project_directory).file.exists():
-            return Storage(str(project_directory / PROJECT_CONFIG_FILE_NAME), delete_if_unreadable=False)
+            return Storage(str(project_directory / PROJECT_CONFIG_FILE_NAME), lenient=True)
         else:
             return False
 
@@ -48,13 +48,13 @@ class ProjectConfigManager:
         :param project_directory: the path to the project to retrieve the configuration of
         :return: the Storage instance containing the project-specific configuration of the given project
         """
-        # A project's config.json is edited by hand, so one that can't be read is reported instead of deleted
-        return Storage(str(project_directory / PROJECT_CONFIG_FILE_NAME), delete_if_unreadable=False)
+        # A project's config.json can be edited by hand, so comments and trailing commas don't make it unreadable
+        return Storage(str(project_directory / PROJECT_CONFIG_FILE_NAME), lenient=True)
 
     def try_read_project_config(self, project_directory: Path) -> Optional[Dict[str, Any]]:
         """Reads a project's configuration file as a dictionary without modifying any file.
 
-        Storage raises for files it can't parse, such as another app's config.json, so this reads the file directly.
+        Storage deletes files it can't parse, such as another app's config.json, so this reads the file directly.
 
         :param project_directory: the path to the directory that may contain a project
         :return: the parsed configuration dictionary, or None if the directory has no valid JSON object configuration
@@ -70,7 +70,7 @@ class ProjectConfigManager:
     def try_get_cloud_id(self, project_directory: Path) -> Optional[int]:
         """Returns the cloud id in a project's configuration, without changing any file.
 
-        Storage raises for files it can't parse, such as another app's config.json, so this reads the file directly.
+        Storage deletes files it can't parse, such as another app's config.json, so this reads the file directly.
 
         :param project_directory: the path to the directory that may contain a project
         :return: the cloud id of the project, or None if the directory has no project configuration with one

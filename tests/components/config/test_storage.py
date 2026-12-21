@@ -144,28 +144,20 @@ def test_safe_save_gives_up_after_retries_when_the_lock_file_is_never_released()
     assert not path.exists()
 
 
-def test_storage_reads_comments_and_trailing_commas() -> None:
+def test_storage_reads_comments_and_trailing_commas_when_lenient() -> None:
     path = Path.cwd() / "config.json"
     path.write_text('{\n    // comment\n    "key": "value",\n}\n', encoding="utf-8")
 
-    assert Storage(str(path)).get("key") == "value"
+    assert Storage(str(path), lenient=True).get("key") == "value"
 
 
-def test_storage_deletes_file_it_cannot_read_by_default() -> None:
+@pytest.mark.parametrize("lenient", [False, True])
+def test_storage_deletes_file_it_cannot_read(lenient: bool) -> None:
     path = Path.cwd() / "config.json"
-    path.write_text('{"key": "value",,}', encoding="utf-8")
+    # Comments and trailing commas are only read by a lenient Storage, which is for files users edit
+    path.write_text('{"key": "value",}' if not lenient else '{"key": "value",,}', encoding="utf-8")
 
-    storage = Storage(str(path))
+    storage = Storage(str(path), lenient=lenient)
 
     assert storage.is_empty()
     assert not path.exists()
-
-
-def test_storage_raises_and_keeps_file_it_cannot_read_when_asked() -> None:
-    path = Path.cwd() / "config.json"
-    path.write_text('{"key": "value",,}', encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="Cannot read"):
-        Storage(str(path), delete_if_unreadable=False)
-
-    assert path.read_text(encoding="utf-8") == '{"key": "value",,}'

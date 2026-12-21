@@ -67,24 +67,24 @@ def safe_save(data: str, path: Path, _retry: int = 0):
 class Storage:
     """A Storage instance manages the data in a single JSON file."""
 
-    def __init__(self, file: str, delete_if_unreadable: bool = True) -> None:
+    def __init__(self, file: str, lenient: bool = False) -> None:
         """Creates a new Storage instance.
 
         :param file: the path to the file this Storage instance should manage
-        :param delete_if_unreadable: True to delete a file that doesn't hold a JSON object and start empty,
-                                     False to raise an error and keep the file, for files users edit
+        :param lenient: True to also accept comments and trailing commas, for files users edit by hand
         """
+        from json import loads
+
         self.file = Path(file)
 
         if self.file.exists():
             try:
                 content = self.file.read_text(encoding="utf-8")
-                self._data = parse_json(content) if content else {}
-                if not isinstance(self._data, dict):
-                    raise ValueError("it doesn't hold a JSON object")
-            except Exception as error:
-                if not delete_if_unreadable:
-                    raise RuntimeError(f"Cannot read '{self.file}', fix it and try again: {error}") from error
+                if content:
+                    self._data = parse_json(content) if lenient else loads(content)
+                else:
+                    self._data = {}
+            except:
                 # Could happen rarely due to concurrency or unexpected failures, so if it does let's recover
                 self.file.unlink()
                 self._data = {}

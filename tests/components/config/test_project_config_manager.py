@@ -278,19 +278,3 @@ def test_get_project_config_reads_hand_edited_config() -> None:
     project_config.set("description", "edited")
     assert json.loads((project_directory / "config.json").read_text(encoding="utf-8")) == {"cloud-id": 42,
                                                                                          "description": "edited"}
-
-
-@pytest.mark.parametrize("raw_content", [b'{"cloud-id": 42,,}', b"[1, 2, 3]", b"\xff\xfe\x00"])
-def test_get_project_config_raises_and_keeps_config_it_cannot_read(raw_content: bytes) -> None:
-    project_directory = Path.cwd() / "Project"
-    project_directory.mkdir()
-    config_file = project_directory / "config.json"
-    config_file.write_bytes(raw_content)
-
-    project_config_manager = ProjectConfigManager(XMLManager())
-    with pytest.raises(RuntimeError, match="Cannot read"):
-        project_config_manager.get_project_config(project_directory)
-    with pytest.raises(RuntimeError, match="Cannot read"):
-        project_config_manager.try_get_project_config(project_directory)
-
-    assert config_file.read_bytes() == raw_content
