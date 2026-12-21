@@ -62,6 +62,10 @@ class AuthenticationError(MoreInfoError):
         self.response = response
 
 
+class ProjectNotFoundError(RuntimeError):
+    """An error indicating that no local or cloud project matches the name or id the user gave."""
+
+
 class PushFailedError(Exception):
     """An error indicating that local changes the user asked to push could not be pushed to the cloud."""
 

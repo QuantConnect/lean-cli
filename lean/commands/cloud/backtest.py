@@ -15,6 +15,7 @@ from typing import List, Optional, Tuple
 from click import command, argument, option
 from lean.click import LeanCommand, backtest_parameter_option
 from lean.container import container
+from lean.models.errors import ProjectNotFoundError
 
 @command(cls=LeanCommand)
 @argument("project", type=str)
@@ -44,7 +45,8 @@ def backtest(project: str, name: Optional[str], push: bool, open_browser: bool, 
     cloud_project_manager = container.cloud_project_manager
     try:
         cloud_project = cloud_project_manager.get_cloud_project(project, push)
-    except RuntimeError as e:
+    except ProjectNotFoundError:
+        # Other errors, such as a refused push, are shown as they are
         if cloud_project_manager._project_config_manager.try_get_project_config(Path.cwd() / project):
             error_message = f'No project with the given name or id "{project}" found in your cloud projects.'
             error_message += f" Please use `lean cloud backtest --push {project}` to backtest in cloud."

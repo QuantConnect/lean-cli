@@ -22,7 +22,7 @@ from lean.components.util.organization_manager import OrganizationManager
 from lean.components.util.path_manager import PathManager
 from lean.components.util.project_manager import ProjectManager
 from lean.models.api import QCProject
-from lean.models.errors import PushFailedError
+from lean.models.errors import ProjectNotFoundError, PushFailedError
 
 
 class CloudProjectManager:
@@ -122,4 +122,4 @@ class CloudProjectManager:
                 return cloud_project, pulled_path
             return cloud_project, None
 
-        raise RuntimeError("No project with the given name or id could be found")
+        raise ProjectNotFoundError("No project with the given name or id could be found")
