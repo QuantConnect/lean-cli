@@ -12,6 +12,7 @@
 # limitations under the License.
 
 from unittest import mock
+import pytest
 from pathlib import Path
 from datetime import datetime
 from click.testing import CliRunner
@@ -577,3 +578,42 @@ def test_cloud_pull_removes_the_key_path_with_decrypted_flag_given() -> None:
     project_config = container.project_config_manager.get_project_config(project_path)
     assert project_config.get("encrypted", False) == False
     assert project_config.get("encryption-key-path", None) is None
+
+@pytest.mark.parametrize("key_given", [False, True])
+def test_cloud_pull_follows_encryption_key_inside_project_when_pull_renames_project(key_given: bool) -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+
+    encryption_file_path = project_path / "encryption.txt"
+    encryption_file_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+    key_hash = get_project_key_hash(encryption_file_path)
+
+    # the project has been renamed in the cloud, so the pull renames the local directory (and the key inside it)
+    cloud_project = create_api_project(1, "Renamed Project", encrypted=True,
+                                       encryptionKey={"name": "test", "id": key_hash})
+
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [cloud_project]
+    api_client.projects.get.return_value = cloud_project
+    api_client.files.get_all.return_value = []
+    api_client.encryption_keys.list.return_value = {"keys": [{"name": "test", "hash": key_hash}]}
+
+    init_container(api_client_to_use=api_client)
+
+    project_config = container.project_config_manager.get_project_config(project_path)
+    project_config.set("cloud-id", 1)
+    project_config.set("encrypted", True)
+    project_config.set("encryption-key-path", str(encryption_file_path))
+
+    args = ["cloud", "pull", "--project", "Renamed Project"]
+    if key_given:
+        args += ["--encrypt", "--key", str(encryption_file_path)]
+    result = CliRunner().invoke(lean, args)
+
+    assert result.exit_code == 0
+
+    new_project_path = Path.cwd() / "Renamed Project"
+    assert not project_path.exists()
+    new_config = container.project_config_manager.get_project_config(new_project_path)
+    assert Path(new_config.get("encryption-key-path")) == new_project_path / "encryption.txt"
