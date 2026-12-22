@@ -178,6 +178,20 @@ class PullManager:
                 if project_name_on_disk != project.name:
                     self._project_manager.rename_project_and_contents(project_path_on_disk, Path.cwd() / project.name)
 
+                    # a key stored inside the project directory moved together with it
+                    renamed_config = self._project_config_manager.get_project_config(local_project_path)
+                    configured_key = renamed_config.get("encryption-key-path", None)
+                    if configured_key is not None:
+                        moved_key = self._project_manager.get_path_after_project_rename(Path(configured_key),
+                                                                                       project_path_on_disk,
+                                                                                       local_project_path)
+                        if moved_key != Path(configured_key):
+                            renamed_config.set("encryption-key-path", str(moved_key))
+                    if encryption_key is not None:
+                        encryption_key = self._project_manager.get_path_after_project_rename(encryption_key,
+                                                                                            project_path_on_disk,
+                                                                                            local_project_path)
+
         project_config = self._project_config_manager.get_project_config(local_project_path)
         local_encryption_state = project_config.get("encrypted", False)
         local_encryption_key = project_config.get("encryption-key-path", None)
