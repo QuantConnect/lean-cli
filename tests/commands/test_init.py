@@ -189,6 +189,36 @@ def test_init_uses_organization_given_as_option(use_name: bool) -> None:
     assert_organization_id_is_in_lean_config(organization.id)
 
 
+@pytest.mark.parametrize("encoded_name,user_input", [("Anne O&#039;Neil", "Anne O'Neil"),
+                                                     ("Jos&eacute;", "José"),
+                                                     ("Jos&eacute;", "Jos&eacute;")])
+def test_init_matches_html_encoded_organization_name(encoded_name: str, user_input: str) -> None:
+    organization = QCMinimalOrganization(id="abcd1234abcd1234abcd1234abcd1234", name=encoded_name, type="type",
+                                         ownerName="You", members=1, preferred=True)
+    container.api_client.organizations.get_all.side_effect = lambda: [organization]
+
+    result = CliRunner().invoke(lean, ["init", "--organization", user_input], input="\n")
+
+    assert result.exit_code == 0, result.output
+    assert "&" not in result.output.split("Using selected organization")[1].splitlines()[0]
+    assert_organization_id_is_in_lean_config(organization.id)
+
+
+def test_init_shows_decoded_organization_names_in_the_picker() -> None:
+    organization = QCMinimalOrganization(id="abcd1234abcd1234abcd1234abcd1234", name="Anne O&#039;Neil",
+                                         type="type", ownerName="You", members=1, preferred=True)
+    container.api_client.organizations.get_all.side_effect = lambda: [organization]
+
+    with mock.patch.object(Logger, 'prompt_list', return_value=organization.id) as mock_prompt_list:
+        result = CliRunner().invoke(lean, ["init"], input="\n")
+
+    assert result.exit_code == 0, result.output
+    options = next(call.args[1] for call in mock_prompt_list.call_args_list
+                   if call.args[0] == "Select the organization to use for this Lean CLI instance")
+    assert [option.label for option in options] == ["Anne O'Neil"]
+    assert 'Using selected organization "Anne O\'Neil"' in result.output
+
+
 @pytest.mark.parametrize("content_length,expected_progress", [(None, "3.0 MB"), (3 * 1024 * 1024, "100% (3.0/3.0 MB)")])
 def test_download_repository_shows_progress_on_a_single_line(requests_mock: RequestsMock,
                                                               content_length: Optional[int],
