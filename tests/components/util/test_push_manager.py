@@ -963,6 +963,35 @@ def test_push_projects_still_pushes_valid_projects_when_another_config_has_inval
     assert api_client.projects.update.call_args.args[0] == cloud_project.projectId
 
 
+@pytest.mark.parametrize("key_problem", ["missing", "wrong", "unregistered"])
+def test_push_projects_creates_nothing_when_the_key_of_a_new_project_is_unusable(key_problem: str) -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+    encryption_key_path = Path.cwd() / "encryption.txt"
+    encryption_key_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+    _encrypt_project_locally(project_path, encryption_key_path)
+    key_hash = get_project_key_hash(encryption_key_path)
+    if key_problem == "missing":
+        encryption_key_path.unlink()
+    elif key_problem == "wrong":
+        encryption_key_path.write_text("aNotherKeyEmJ4KfR8vPzW2xYq7TbN3sLcUd6HgA9VrXk5mQwE1yZoBiCtFnDp")
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=create_api_project(1000, project_path.name))
+    registered_keys = [] if key_problem == "unregistered" else [{"name": "test", "hash": key_hash}]
+    api_client.encryption_keys.list = mock.MagicMock(return_value={"keys": registered_keys})
+
+    push_manager = _create_push_manager(api_client, container.project_manager)
+
+    assert not push_manager.push_projects([project_path])
+    api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_not_called()
+    project_config = container.project_config_manager.get_project_config(project_path)
+    assert not project_config.has("cloud-id")
+    assert not project_config.has("organization-id")
+
+
 def test_push_project_pushes_encrypted_project_with_unencrypted_library() -> None:
     create_fake_lean_cli_directory()
 
