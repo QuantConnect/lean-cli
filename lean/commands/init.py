@@ -35,6 +35,7 @@ def _get_organization_id(user_input: str) -> Tuple[str, str]:
     :param user_input: the input given by the user
     :return the organization id and name
     """
+    from html import unescape
     from re import match
     api_client = container.api_client
 
@@ -43,17 +44,19 @@ def _get_organization_id(user_input: str) -> Tuple[str, str]:
         try:
             # We look up the organization to make sure the user is a member of it
             organization = api_client.organizations.get(user_input)
-            return organization.id, organization.name
+            return organization.id, unescape(organization.name)
         except:
             pass
 
     organizations = api_client.organizations.get_all()
-    organization = next((o for o in organizations if o.id == user_input or o.name == user_input), None)
+    # The API returns organization names HTML-encoded, so a name typed as shown on the website is matched decoded
+    organization = next((o for o in organizations
+                         if user_input in (o.id, o.name, unescape(o.name))), None)
 
     if organization is None:
         raise RuntimeError(f"You are not a member of an organization with name or id '{user_input}'")
 
-    return organization.id, organization.name
+    return organization.id, unescape(organization.name)
 
 
 def _select_organization() -> Tuple[str, str]:
@@ -61,14 +64,15 @@ def _select_organization() -> Tuple[str, str]:
 
     :return: the selected organization id
     """
+    from html import unescape
     api_client = container.api_client
 
     organizations = api_client.organizations.get_all()
-    options = [Option(id=organization.id, label=organization.name) for organization in organizations]
+    options = [Option(id=organization.id, label=unescape(organization.name)) for organization in organizations]
 
     logger = container.logger
     organization_id = logger.prompt_list("Select the organization to use for this Lean CLI instance", options)
-    return organization_id, next(iter(o.name for o in organizations if o.id == organization_id))
+    return organization_id, next(iter(unescape(o.name) for o in organizations if o.id == organization_id))
 
 
 def _download_repository(output_path: Path) -> None:
