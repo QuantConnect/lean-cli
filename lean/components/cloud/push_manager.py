@@ -357,6 +357,15 @@ class PushManager:
                 project_name = cloud_project.name
         else:
             # Project has invalid cloud id or no cloud id at all, create new cloud project
+            if local_encryption_state and encryption_key is None:
+                encryption_key = local_encryption_key
+                encryption_action = ActionType.ENCRYPT
+            if encryption_action is not None and encryption_key is not None:
+                # an unusable key fails the push here, before it leaves an empty project in the cloud
+                from lean.components.util.encryption_helper import validate_encryption_key_registered_with_cloud
+                self._get_files(project_path, encryption_action, encryption_key)
+                validate_encryption_key_registered_with_cloud(encryption_key, self._organization_manager, self._api_client)
+
             cloud_project = self._api_client.projects.create(project_name,
                                                              QCLanguage[project_config.get("algorithm-language")],
                                                              organization_id)
