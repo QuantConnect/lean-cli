@@ -102,13 +102,20 @@ class APIClient:
             options.update(extra_options)
         return self._request("post", endpoint, options)
 
+    def authenticate(self) -> None:
+        """Checks the current credentials against the API.
+
+        Raises an AuthenticationError or a RequestFailedError if the API rejects the request.
+        """
+        self.get("authenticate")
+
     def is_authenticated(self) -> bool:
         """Checks whether the current credentials are valid.
 
         :return: True if the current credentials are valid, False if not
         """
         try:
-            self.get("authenticate")
+            self.authenticate()
             return True
         except (RequestFailedError, AuthenticationError):
             from traceback import format_exc
