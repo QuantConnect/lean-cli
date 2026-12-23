@@ -614,6 +614,9 @@ class LeanRunner:
         for path in compile_root.rglob("*.csproj"):
             self._ensure_csproj_is_valid(compile_root, path, csproj_temp_dir, run_options, framework_ver)
 
+        # The compiler splits the PathMap value on "," and "=", and reads a doubled one as a literal character
+        path_map_root = str(compile_root).replace(",", ",,").replace("=", "==")
+
         # Set up the MSBuild properties
         msbuild_properties = {
             "Configuration": "Release" if release else "Debug",
@@ -625,7 +628,7 @@ class LeanRunner:
             "AppendTargetFrameworkToOutputPath": "false",
             "AutomaticallyUseReferenceAssemblyPackages": "false",
             "CopyLocalLockFileAssemblies": "true",
-            "PathMap": f"/LeanCLI={str(compile_root)}",
+            "PathMap": f"/LeanCLI={path_map_root}",
             "NoWarn": ["MSB3277"]
         }
 

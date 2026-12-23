@@ -482,7 +482,19 @@ def test_run_lean_compiles_csharp_project_named_with_shell_syntax_literally(proj
     assert calls[2] == ["python", "/copy_csharp_dependencies.py", f"/Compile/obj/{project_name}/project.assets.json"]
 
 
-@pytest.mark.parametrize("directory_name", ["a;b", "a,b", "a%3Bb", "a\"b", "a;NoWarn=CS0001"])
+def split_on_compiler_separator(value: str, separator: str) -> list:
+    # The C# compiler reads a doubled separator in its pathmap option as a literal character
+    parts = [""]
+    for token in re.findall(f"{separator}{separator}|.", value):
+        if token == separator:
+            parts.append("")
+        else:
+            parts[-1] += token[0]
+    return parts
+
+
+@pytest.mark.parametrize("directory_name", ["a;b", "a,b", "a%3Bb", "a\"b", "a;NoWarn=CS0001",
+                                            "a=b", "a,b=c", "a,,b"])
 def test_run_lean_passes_csharp_host_path_with_msbuild_syntax_as_one_property_value(directory_name: str,
                                                                                     fs: FakeFilesystem) -> None:
     create_fake_lean_cli_directory()
@@ -518,7 +530,9 @@ def test_run_lean_passes_csharp_host_path_with_msbuild_syntax_as_one_property_va
         key, value = prop.split("=", 1)
         properties[key] = re.sub("%([0-9A-Fa-f]{2})", lambda match: chr(int(match.group(1), 16)), value)
 
-    assert properties["PathMap"] == f"/LeanCLI={project_dir}"
+    path_map = [split_on_compiler_separator(mapping, "=")
+                for mapping in split_on_compiler_separator(properties["PathMap"], ",")]
+    assert path_map == [["/LeanCLI", str(project_dir)]]
     assert properties["NoWarn"] == "MSB3277;CS0618"
     assert properties["Configuration"] == "Debug"
     assert len(properties) == 11
