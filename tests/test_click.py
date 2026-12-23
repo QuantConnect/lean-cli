@@ -203,6 +203,36 @@ def test_path_parameter_fails_when_input_is_directory_and_directory_not_okay() -
     assert result.exit_code != 0
 
 
+@pytest.mark.parametrize("keep_workspace_links, value, expected", [
+    (True, "Link", "Workspace/Link"),
+    (True, "Link/Nested", "Workspace/Link/Nested"),
+    (True, "InnerLink", "Workspace/Project"),
+    (True, "Link/../Project", "Project"),
+    (True, "../Outside", "Outside"),
+    (False, "Link", "Outside"),
+])
+def test_path_parameter_keeps_links_that_leave_the_workspace_only_when_asked_to(keep_workspace_links, value, expected) -> None:
+    received = []
+
+    @click.command()
+    @click.argument("arg", type=PathParameter(exists=True, file_okay=False, dir_okay=True,
+                                              keep_workspace_links=keep_workspace_links))
+    def command(arg: Path) -> None:
+        received.append(arg)
+
+    root = Path.cwd()
+    for directory in ["Workspace/Project", "Outside/Nested", "Project"]:
+        (root / directory).mkdir(parents=True)
+    (root / "Workspace/Link").symlink_to(root / "Outside", target_is_directory=True)
+    (root / "Workspace/InnerLink").symlink_to(root / "Workspace/Project", target_is_directory=True)
+    os.chdir(root / "Workspace")
+
+    result = CliRunner().invoke(command, [value])
+
+    assert result.exit_code == 0
+    assert received == [root / expected]
+
+
 @pytest.mark.parametrize("input", ["20201231", "2020-12-31"])
 def test_date_parameter_returns_datetime_object(input: str) -> None:
     given_arg: Optional[datetime] = None

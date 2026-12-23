@@ -334,16 +334,20 @@ class CaseInsensitiveChoice(Choice):
 class PathParameter(ParamType):
     """A limited version of click.Path which uses pathlib.Path."""
 
-    def __init__(self, exists: bool = False, file_okay: bool = True, dir_okay: bool = True):
+    def __init__(self, exists: bool = False, file_okay: bool = True, dir_okay: bool = True,
+                 keep_workspace_links: bool = False):
         """Creates a new PathParameter instance.
 
         :param exists: True if the path needs to point to an existing object, False if not
         :param file_okay: True if the path may point to a file, False if not
         :param dir_okay: True if the path may point to a directory, False if not
+        :param keep_workspace_links: True if a path under the current directory that a symlink takes outside of it
+                                     must be returned as given, False if symlinks are always resolved
         """
         self._exists = exists
         self._file_okay = file_okay
         self._dir_okay = dir_okay
+        self._keep_workspace_links = keep_workspace_links
 
         if file_okay and not dir_okay:
             self.name = "file"
@@ -357,6 +361,14 @@ class PathParameter(ParamType):
 
     def convert(self, value: str, param: Parameter, ctx: Context) -> Path:
         path = Path(value).expanduser().resolve()
+
+        if self._keep_workspace_links:
+            cwd = Path.cwd()
+            path_as_given = cwd / Path(value).expanduser()
+            if (".." not in path_as_given.parts and
+                    path_as_given.is_relative_to(cwd) and
+                    not path.is_relative_to(cwd.resolve())):
+                path = path_as_given
 
         if not container.path_manager.is_cli_path_valid(path):
             self.fail(f"{self._path_type} '{value}' is not a valid path.", param, ctx)

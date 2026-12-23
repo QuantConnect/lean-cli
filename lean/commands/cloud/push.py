@@ -23,7 +23,7 @@ from lean.models.encryption import ActionType
 
 @command(cls=LeanCommand)
 @option("--project",
-        type=PathParameter(exists=True, file_okay=False, dir_okay=True),
+        type=PathParameter(exists=True, file_okay=False, dir_okay=True, keep_workspace_links=True),
         help="Path to the local project to push. If omitted inside a project directory, pushes only that project. "
              "Otherwise, pushes all local projects recursively under the current directory")
 @option("--encrypt",

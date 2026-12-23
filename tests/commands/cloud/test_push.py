@@ -88,6 +88,41 @@ def test_cloud_push_pushes_single_project_when_project_option_given() -> None:
     push_manager.push_project.assert_called_once_with(Path.cwd() / "Python Project", None, None, False)
 
 
+@pytest.mark.parametrize("cloud_id", [None, 20])
+def test_cloud_push_pushes_symlinked_project_under_the_name_of_the_link(cloud_id) -> None:
+    create_fake_lean_cli_directory()
+
+    source_checkout = Path.cwd().parent / "source-checkout"
+    (Path.cwd() / "Python Project").rename(source_checkout)
+    link = Path.cwd() / "ProjectLink"
+    link.symlink_to(Path("..") / "source-checkout", target_is_directory=True)
+    (source_checkout / "main.py").write_text("# edited in the checkout", encoding="utf-8")
+
+    cloud_project = create_api_project(20, "ProjectLink")
+    api_client = mock.Mock()
+    api_client.projects.create.return_value = cloud_project
+    api_client.projects.get.return_value = cloud_project
+    init_container(api_client_to_use=api_client)
+    if cloud_id is not None:
+        container.project_config_manager.get_project_config(link).set("cloud-id", cloud_id)
+
+    result = CliRunner().invoke(lean, ["cloud", "push", "--project", "ProjectLink"])
+
+    assert result.exit_code == 0
+    if cloud_id is None:
+        api_client.projects.create.assert_called_once()
+        assert api_client.projects.create.call_args[0][0] == "ProjectLink"
+    else:
+        api_client.projects.create.assert_not_called()
+    api_client.projects.update.assert_called_once()
+    args, kwargs = api_client.projects.update.call_args
+    assert args[0] == 20
+    assert {"name": "main.py", "content": "# edited in the checkout"} in kwargs["files"]
+    assert container.project_config_manager.get_project_config(source_checkout).get("cloud-id") == 20
+    assert link.is_symlink()
+    assert source_checkout.is_dir()
+
+
 @pytest.mark.parametrize("project_names, options", [
     (["Python Project"], ["--project", "Python Project"]),
     (["Library/Python Library", "Python Project"], ["--project", "Python Project"]),
