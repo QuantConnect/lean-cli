@@ -406,7 +406,12 @@ class PushManager:
 
         :param project: the local project to push the files of
         """
-        paths = self._project_manager.get_source_files(project)
+        source_files = self._project_manager.get_source_files(project)
+        # A project nested in this one is its own cloud project, so its files are only pushed to that one
+        subdirectories = {parent for path in source_files for parent in path.parents if project in parent.parents}
+        nested_projects = {directory for directory in subdirectories
+                           if self._project_config_manager.is_project_directory(directory)}
+        paths = [path for path in source_files if nested_projects.isdisjoint(path.parents)]
         if encryption_key:
             from lean.components.util.encryption_helper import get_appropriate_files_from_local_project
             organization_id = self._organization_manager.try_get_working_organization_id()
