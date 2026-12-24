@@ -1160,6 +1160,7 @@ def test_cloud_push_from_inside_project_pushes_only_current_project_when_nested_
     assert projects_by_id[inner_id].name == f"Twin/{inner_name}"
     assert [call.args[0] for call in api_client.projects.update.call_args_list] == [inner_id, outer_id]
     assert uploaded_files[outer_id]["main.py"] == "# outer edit"
+    assert set(uploaded_files[outer_id]) == {"main.py", "research.ipynb"}
     assert uploaded_files[inner_id] == initial_inner_files
 
     # Pushing the nested project explicitly with --project still names it relative to cwd
@@ -1171,6 +1172,71 @@ def test_cloud_push_from_inside_project_pushes_only_current_project_when_nested_
         assert projects_by_id[inner_id].name == inner_name
         assert set(uploaded_files[inner_id]) == {"Main.cs", "Research.ipynb"}
         assert uploaded_files[inner_id]["Main.cs"] == "// inner edit"
+
+
+@pytest.mark.parametrize("run_from_project", [False, True])
+def test_cloud_push_does_not_upload_files_of_nested_projects(run_from_project: bool) -> None:
+    create_fake_lean_cli_directory()
+
+    workspace_root = Path.cwd()
+    project_path = workspace_root / "Strategy"
+    (workspace_root / "Python Project").rename(project_path)
+    (project_path / "helpers").mkdir()
+    (workspace_root / "CSharp Project").rename(project_path / "Nested")
+    (workspace_root / "Library" / "Python Library").rename(project_path / "helpers" / "Deep")
+
+    # Subdirectories without a Lean project's config.json are part of the project
+    non_project_configs = [
+        (project_path / "indicators" / "config.json", b'{"period": 30}'),
+        (project_path / "broken" / "config.json", b'{"period": '),
+    ]
+    for config_path, raw_bytes in non_project_configs:
+        config_path.parent.mkdir()
+        config_path.write_bytes(raw_bytes)
+
+    for file in ["helpers/helper.py", "indicators/rsi.py", "broken/signal.py", "Nested/models/Model.cs"]:
+        (project_path / file).parent.mkdir(exist_ok=True)
+        (project_path / file).write_text("content", encoding="utf-8")
+
+    api_client = mock.Mock()
+    api_client.projects.create = mock.MagicMock(return_value=create_api_project(42, "Strategy"))
+    init_container(api_client_to_use=api_client)
+
+    if run_from_project:
+        os.chdir(project_path)
+    result = CliRunner().invoke(lean, ["cloud", "push", "--project", "." if run_from_project else "Strategy"])
+
+    assert result.exit_code == 0
+    api_client.projects.update.assert_called_once()
+    assert {file["name"] for file in api_client.projects.update.call_args.kwargs["files"]} == {
+        "main.py", "research.ipynb", "helpers/helper.py", "indicators/rsi.py", "broken/signal.py"
+    }
+    for config_path, raw_bytes in non_project_configs:
+        assert config_path.read_bytes() == raw_bytes
+
+
+def test_cloud_push_with_encryption_key_does_not_upload_files_of_nested_projects() -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+    (Path.cwd() / "CSharp Project").rename(project_path / "Nested")
+
+    encryption_file_path = project_path / "encryption.txt"
+    encryption_file_path.write_text("KtSwJtq5a4uuQmxbPqcCP3d8yMRz5TZxDBAKy7kGwPcvcvsNBdCprGYwSBN8ntJa5JNNYHTB2GrBpAbkA38kCdnceegffZH7")
+    key_hash = get_project_key_hash(encryption_file_path)
+
+    api_client = mock.Mock()
+    api_client.encryption_keys.list = mock.MagicMock(return_value={'keys': [{'name': 'test', 'hash': key_hash}]})
+    api_client.projects.create = mock.MagicMock(return_value=create_api_project(42, "Python Project"))
+    init_container(api_client_to_use=api_client)
+
+    result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Python Project",
+                                       "--encrypt", "--key", str(encryption_file_path)])
+
+    assert result.exit_code == 0
+    api_client.projects.update.assert_called_once()
+    uploaded_files = {file["name"]: file["content"] for file in api_client.projects.update.call_args.kwargs["files"]}
+    assert uploaded_files == _get_expected_encrypted_files_content()
 
 
 @pytest.mark.parametrize("command", [["cloud", "push"], ["cloud", "push", "--project", "."]])
