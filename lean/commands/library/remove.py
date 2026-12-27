@@ -117,6 +117,7 @@ def remove(project: Path, name: str, no_local: bool) -> None:
     $ lean library remove "My Python Project" tensorflow
     """
     project_config = container.project_config_manager.get_project_config(project)
+    project_config.ensure_readable()
     project_language = project_config.get("algorithm-language", None)
 
     if project_language is None:

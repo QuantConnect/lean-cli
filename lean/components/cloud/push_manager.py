@@ -298,6 +298,8 @@ class PushManager:
         project_name = local_name
 
         project_config = self._project_config_manager.get_project_config(project_path)
+        # without its cloud id, the project would be pushed as a new one
+        project_config.ensure_readable()
         cloud_id = project_config.get("cloud-id")
         local_encryption_state = project_config.get("encrypted", False)
         local_encryption_key = project_config.get("encryption-key-path", None)

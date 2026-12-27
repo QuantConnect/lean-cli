@@ -267,8 +267,7 @@ class ProjectManager:
             if not current_path.exists():
                 return current_path
 
-            # another directory can't match when source_path is given, so don't open its config:
-            # reading an unparseable config deletes it
+            # another directory can't match when source_path is given, so don't open its config
             is_source = source_path is None or current_path == source_path
 
             if cloud_id is not None and is_source:

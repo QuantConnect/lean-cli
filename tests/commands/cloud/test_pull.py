@@ -577,3 +577,24 @@ def test_cloud_pull_removes_the_key_path_with_decrypted_flag_given() -> None:
     project_config = container.project_config_manager.get_project_config(project_path)
     assert project_config.get("encrypted", False) == False
     assert project_config.get("encryption-key-path", None) is None
+
+
+def test_cloud_pull_backs_up_config_it_cannot_read() -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+    config = '{\n    "algorithm-language": "Python"\n    "cloud-id": 1\n}\n'
+    (project_path / "config.json").write_text(config, encoding="utf-8")
+
+    cloud_project = create_api_project(1, "Python Project")
+    api_client = mock.Mock()
+    api_client.projects.get_all.return_value = [cloud_project]
+    api_client.projects.get.return_value = cloud_project
+    api_client.files.get_all.return_value = []
+    init_container(api_client_to_use=api_client)
+
+    result = CliRunner().invoke(lean, ["cloud", "pull", "--project", "Python Project"])
+
+    assert result.exit_code == 0
+    assert (project_path / "config.json.bak").read_text(encoding="utf-8") == config
+    assert container.project_config_manager.get_project_config(project_path).get("cloud-id") == 1
