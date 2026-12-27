@@ -12,7 +12,7 @@
 # limitations under the License.
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 def parse_json(content: str) -> Any:
@@ -75,11 +75,13 @@ class Storage:
         """Creates a new Storage instance.
 
         :param file: the path to the file this Storage instance should manage
-        :param lenient: True to also accept comments and trailing commas, for files users edit by hand
+        :param lenient: True to also accept comments and trailing commas, for files users edit by hand.
+                        Such a file is kept when it can't be parsed, and saving over it fails
         """
         from json import loads
 
         self.file = Path(file)
+        self._is_unreadable = False
 
         if self.file.exists():
             try:
@@ -89,11 +91,33 @@ class Storage:
                 else:
                     self._data = {}
             except:
-                # Could happen rarely due to concurrency or unexpected failures, so if it does let's recover
-                self.file.unlink()
                 self._data = {}
+                if lenient:
+                    # Most likely a typo, the user can still fix it
+                    self._is_unreadable = True
+                else:
+                    # Could happen rarely due to concurrency or unexpected failures, so if it does let's recover
+                    self.file.unlink()
         else:
             self._data = {}
+
+    def ensure_readable(self) -> None:
+        """Raises an error if the underlying file exists but can't be parsed."""
+        if self._is_unreadable:
+            raise RuntimeError(f"'{self.file}' can't be read, fix its JSON syntax and try again")
+
+    def move_unreadable_file(self) -> Optional[Path]:
+        """Moves the underlying file to a backup next to it if it can't be parsed, so new values can be saved.
+
+        :return: the path to the backup, or None if the file didn't need to be moved
+        """
+        if not self._is_unreadable:
+            return None
+
+        backup_file = self.file.with_name(f"{self.file.name}.bak")
+        self.file.replace(backup_file)
+        self._is_unreadable = False
+        return backup_file
 
     def is_empty(self) -> bool:
         """Determines if this storage file is empty
@@ -149,6 +173,8 @@ class Storage:
         self._save()
 
     def _save(self) -> None:
+        self.ensure_readable()
+
         from json import dumps
 
         """Saves the data to the underlying file, deleting the file if there is no data."""

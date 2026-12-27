@@ -192,6 +192,10 @@ class PullManager:
 
         # Update the local project config with the latest details
         project_config = self._project_config_manager.get_project_config(local_project_path)
+        # The cloud has what is needed to write a new config, so one that can't be read is only kept as a backup
+        backup_file = project_config.move_unreadable_file()
+        if backup_file is not None:
+            self._logger.warn(f"'{project_config.file}' can't be read, it was moved to '{backup_file}'")
         project_config.set("cloud-id", project.projectId)
         project_config.set("algorithm-language", project.language.name)
         project_config.set("parameters", {parameter.key: parameter.value for parameter in project.parameters})

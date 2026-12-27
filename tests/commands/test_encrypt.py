@@ -43,6 +43,22 @@ def test_encrypt_encrypts_file_in_case_project_not_in_encrypt_state() -> None:
     assert project_config.get("encrypted", False) == True
     assert project_config.get("encryption-key-path", None) == str(encryption_file_path)
 
+def test_encrypt_changes_nothing_when_config_cannot_be_read() -> None:
+    create_fake_lean_cli_directory()
+
+    project_path = Path.cwd() / "Python Project"
+    encryption_file_path = project_path / "encryption_x.txt"
+    encryption_file_path.write_text("key")
+    (project_path / "config.json").write_text('{"parameters": {} "encrypted": true}', encoding="utf-8")
+    source_files = {file: file.read_text() for file in container.project_manager.get_source_files(project_path)}
+
+    result = CliRunner().invoke(lean, ["encrypt", "Python Project", "--key", encryption_file_path])
+
+    assert result.exit_code != 0
+    assert "can't be read" in str(result.exception)
+    assert {file: file.read_text() for file in source_files} == source_files
+
+
 def test_encrypt_encrypts_file_with_chinese_characters() -> None:
     create_fake_lean_cli_directory()
 

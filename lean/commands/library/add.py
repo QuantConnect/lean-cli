@@ -305,6 +305,7 @@ def add(project: Path, name: str, version: Optional[str], no_local: bool) -> Non
 
     logger = container.logger
     project_config = container.project_config_manager.get_project_config(project)
+    project_config.ensure_readable()
     project_language = project_config.get("algorithm-language", None)
 
     if project_language is None:

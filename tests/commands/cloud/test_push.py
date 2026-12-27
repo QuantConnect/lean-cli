@@ -1310,3 +1310,19 @@ def test_cloud_push_outside_project_leaves_non_project_configs_unchanged(run_fro
         assert config_path.read_bytes() == raw_bytes
 
 
+def test_cloud_push_keeps_config_it_cannot_read() -> None:
+    create_fake_lean_cli_directory()
+
+    config_path = Path.cwd() / "Python Project" / "config.json"
+    config = '{\n    "algorithm-language": "Python"\n    "cloud-id": 123\n}\n'
+    config_path.write_text(config, encoding="utf-8")
+
+    api_client = mock.Mock()
+    init_container(api_client_to_use=api_client)
+
+    result = CliRunner().invoke(lean, ["cloud", "push", "--project", "Python Project"])
+
+    assert result.exit_code != 0
+    assert "can't be read" in " ".join(result.output.split())
+    api_client.projects.create.assert_not_called()
+    assert config_path.read_text(encoding="utf-8") == config

@@ -54,8 +54,6 @@ class ProjectConfigManager:
     def try_read_project_config(self, project_directory: Path) -> Optional[Dict[str, Any]]:
         """Reads a project's configuration file as a dictionary without modifying any file.
 
-        Storage deletes files it can't parse, such as another app's config.json, so this reads the file directly.
-
         :param project_directory: the path to the directory that may contain a project
         :return: the parsed configuration dictionary, or None if the directory has no valid JSON object configuration
         """
@@ -69,8 +67,6 @@ class ProjectConfigManager:
 
     def try_get_cloud_id(self, project_directory: Path) -> Optional[int]:
         """Returns the cloud id in a project's configuration, without changing any file.
-
-        Storage deletes files it can't parse, such as another app's config.json, so this reads the file directly.
 
         :param project_directory: the path to the directory that may contain a project
         :return: the cloud id of the project, or None if the directory has no project configuration with one

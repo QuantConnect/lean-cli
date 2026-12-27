@@ -32,6 +32,7 @@ def decrypt(project: Path,
     project_manager = container.project_manager
     project_config_manager = container.project_config_manager
     project_config = project_config_manager.get_project_config(project)
+    project_config.ensure_readable()
 
     # Check if the project is already decrypted
     if not project_config.get("encrypted", False):
