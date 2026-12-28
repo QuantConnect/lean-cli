@@ -17,9 +17,11 @@ from typing import Any, Dict
 from unittest import mock
 
 import pytest
+from click.testing import CliRunner
 
-from lean.components.util.live_utils import _get_last_portfolio
+from lean.components.util.live_utils import _get_last_portfolio, configure_initial_holdings
 from lean.container import container
+from lean.models.json_module import LiveInitialStateInput
 from tests.test_helpers import create_fake_lean_cli_directory
 
 LOCAL_STATE = {"Cash": {"USD": {"Symbol": "USD", "Amount": 100000.0}}}
@@ -122,3 +124,75 @@ def test_get_last_portfolio_reads_only_the_cloud_without_a_local_project() -> No
     _create_deployment(_live_directory() / "2024-09-26_17-25-28", LOCAL_STATE)
 
     assert _get_last_portfolio(mock.MagicMock(), None, None) is None
+
+
+BTC_SYMBOL = {"Value": "BTCUSD", "ID": "BTCUSD 2XR"}
+
+
+def _btc_holding(quantity: Any) -> Dict[str, Any]:
+    return {"symbol": "BTCUSD", "symbolId": "BTCUSD 2XR", "quantity": quantity, "averagePrice": 64778.92}
+
+
+def _assert_quantities(holdings: Any, expected: Any) -> None:
+    quantities = [holding["quantity"] for holding in holdings]
+    assert quantities == expected
+    # whole quantities must stay ints so the request and the config do not change for them
+    assert [type(quantity) for quantity in quantities] == [type(quantity) for quantity in expected]
+
+
+@pytest.mark.parametrize("quantity,expected", [(0.3, 0.3), (-1.75, -1.75), (1, 1), (1.0, 1), ("1", 1), ("0.3", 0.3)])
+def test_configure_initial_holdings_keeps_the_last_portfolio_quantity(quantity: Any, expected: Any) -> None:
+    previous_holdings = {"BTCUSD 2XR": {"Symbol": BTC_SYMBOL, "Quantity": quantity, "AveragePrice": 64778.92}}
+
+    with CliRunner().isolation(input="y\n"):
+        holdings = configure_initial_holdings(container.logger, LiveInitialStateInput.Required, "", previous_holdings)
+
+    assert holdings == [_btc_holding(expected)]
+    _assert_quantities(holdings, [expected])
+
+
+@pytest.mark.parametrize("quantity", ["abc", "nan", "inf", float("nan"), float("-inf")])
+def test_configure_initial_holdings_rejects_an_invalid_last_portfolio_quantity(quantity: Any) -> None:
+    previous_holdings = {"BTCUSD 2XR": {"Symbol": BTC_SYMBOL, "Quantity": quantity, "AveragePrice": 64778.92}}
+
+    with pytest.raises(ValueError):
+        configure_initial_holdings(container.logger, LiveInitialStateInput.Required, "", previous_holdings)
+
+
+@pytest.mark.parametrize("quantity,expected", [("0.3", 0.3), ("-1.75", -1.75), ("1", 1), ("1.0", 1), ("-2", -2)])
+def test_configure_initial_holdings_keeps_the_prompted_quantity(quantity: str, expected: Any) -> None:
+    with CliRunner().isolation(input=f"n\nBTCUSD\nBTCUSD 2XR\n{quantity}\n64778.92\nn\n"):
+        holdings = configure_initial_holdings(container.logger, LiveInitialStateInput.Required, "", {})
+
+    assert holdings == [_btc_holding(expected)]
+    _assert_quantities(holdings, [expected])
+
+
+@pytest.mark.parametrize("quantity", ["abc", "nan", "inf", "-inf"])
+def test_configure_initial_holdings_prompts_again_for_an_invalid_quantity(quantity: str) -> None:
+    with CliRunner().isolation(input=f"n\nBTCUSD\nBTCUSD 2XR\n{quantity}\n0.3\n64778.92\nn\n") as streams:
+        holdings = configure_initial_holdings(container.logger, LiveInitialStateInput.Required, "", {})
+        output = streams[0].getvalue().decode()
+
+    assert holdings == [_btc_holding(0.3)]
+    assert output.count("Quantity:") == 2
+
+
+def test_configure_initial_holdings_keeps_the_live_holdings_option_quantities() -> None:
+    holdings = configure_initial_holdings(container.logger, LiveInitialStateInput.Required,
+                                          "BTCUSD:BTCUSD 2XR:0.3:64778.92,ETHUSD:ETHUSD 2XR:-1.75:3500.5,"
+                                          "A:A 2T:1:145.1,AA:AA 2T:2.0:20.35",
+                                          {})
+
+    assert holdings == [_btc_holding(0.3),
+                        {"symbol": "ETHUSD", "symbolId": "ETHUSD 2XR", "quantity": -1.75, "averagePrice": 3500.5},
+                        {"symbol": "A", "symbolId": "A 2T", "quantity": 1, "averagePrice": 145.1},
+                        {"symbol": "AA", "symbolId": "AA 2T", "quantity": 2, "averagePrice": 20.35}]
+    _assert_quantities(holdings, [0.3, -1.75, 1, 2])
+
+
+@pytest.mark.parametrize("quantity", ["abc", "nan", "inf", "-inf", ""])
+def test_configure_initial_holdings_rejects_an_invalid_live_holdings_option_quantity(quantity: str) -> None:
+    with pytest.raises(ValueError):
+        configure_initial_holdings(container.logger, LiveInitialStateInput.Required,
+                                   f"BTCUSD:BTCUSD 2XR:{quantity}:64778.92", {})

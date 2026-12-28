@@ -11,9 +11,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from click import prompt, confirm
+from click import prompt, confirm, BadParameter
 
 from datetime import datetime, timezone
+from math import isfinite
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 from lean.components.api.api_client import APIClient
@@ -194,13 +195,32 @@ def configure_initial_cash_balance(logger: Logger, cash_input_option: LiveInitia
         return _configure_initial_cash_interactively(logger, cash_input_option, previous_cash_state)
 
 
+def _parse_holding_quantity(quantity: Any) -> Union[int, float]:
+    """Parses the quantity of a holding, which LEAN keeps as a decimal, so fractional quantities are allowed.
+
+    :param quantity: the quantity as a number or a string
+    :return: the quantity as an int when it is whole, as a float otherwise
+    """
+    value = float(quantity)
+    if not isfinite(value):
+        raise ValueError(f"Invalid holding quantity: {quantity}")
+    return int(value) if value.is_integer() else value
+
+
+def _prompt_holding_quantity(value: str) -> Union[int, float]:
+    try:
+        return _parse_holding_quantity(value)
+    except ValueError:
+        raise BadParameter(f"{value!r} is not a valid quantity.")
+
+
 def _configure_initial_holdings_interactively(logger: Logger, holdings_option: LiveInitialStateInput, previous_holdings: Dict[str, Any]) -> List[Dict[str, float]]:
     holdings = []
     last_holdings = []
     if previous_holdings:
         for holding in previous_holdings.values():
             symbol = holding["Symbol"]
-            quantity = int(holding["Quantity"])
+            quantity = _parse_holding_quantity(holding["Quantity"])
             avg_price = float(holding["AveragePrice"])
             last_holdings.append({"symbol": symbol["Value"], "symbolId": symbol["ID"], "quantity": quantity, "averagePrice": avg_price})
 
@@ -213,7 +233,7 @@ def _configure_initial_holdings_interactively(logger: Logger, holdings_option: L
             logger.info("Setting custom initial portfolio holdings...")
             symbol = prompt("Symbol")
             symbol_id = prompt("Symbol ID")
-            quantity = prompt("Quantity", type=int)
+            quantity = prompt("Quantity", value_proc=_prompt_holding_quantity)
             avg_price = prompt("Average Price", type=float)
             holdings.append({"symbol": symbol, "symbolId": symbol_id, "quantity": quantity, "averagePrice": avg_price})
 
@@ -240,7 +260,8 @@ def configure_initial_holdings(logger: Logger, holdings_option: LiveInitialState
     if live_holdings or holdings_option != LiveInitialStateInput.Required:
         for holding in [x for x in live_holdings.split(",") if x]:
             symbol, symbol_id, quantity, avg_price = holding.split(":")
-            holdings.append({"symbol": symbol, "symbolId": symbol_id, "quantity": int(quantity), "averagePrice": float(avg_price)})
+            holdings.append({"symbol": symbol, "symbolId": symbol_id, "quantity": _parse_holding_quantity(quantity),
+                             "averagePrice": float(avg_price)})
         return holdings
     else:
         return _configure_initial_holdings_interactively(logger, holdings_option, previous_holdings)
