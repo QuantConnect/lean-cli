@@ -725,13 +725,17 @@ class BacktestScreen(Screen):
         summary.border_title = f"{name} ({backtest.location}): {self._status()}"
 
         result = self._result
-        if result is None or not result.runtime_statistics:
+        statistics = summary_statistics(result.runtime_statistics) if result is not None else []
+        if result is None or not (statistics or result.runtime_error):
             text.update(Text("Waiting for results...", style="dim"))
             return
 
+        if not statistics:
+            text.update(Text(result.runtime_error, style="bold red"))
+            return
+
         # Columns wraps the statistics that do not fit the width onto more rows
-        banner = Columns([Text.assemble((label, "dim"), "\n", value)
-                          for label, value in summary_statistics(result.runtime_statistics)],
+        banner = Columns([Text.assemble((label, "dim"), "\n", value) for label, value in statistics],
                          padding=(0, 3), expand=True)
         if result.runtime_error:
             # The error goes first, the statistics below it can be scrolled to
