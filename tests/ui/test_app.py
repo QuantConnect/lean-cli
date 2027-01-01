@@ -1000,6 +1000,62 @@ def test_results_show_the_runtime_error_when_the_statistics_fill_the_summary() -
     _run_app(test, size=(80, 26))
 
 
+@pytest.mark.parametrize("runtime_statistics", [{}, {"Custom": "1"}], ids=["empty", "no-summary-keys"])
+def test_results_show_the_runtime_error_without_runtime_statistics(runtime_statistics: Dict[str, str]) -> None:
+    async def test(app: LeanApp, pilot) -> None:
+        result = dict(create_result(), runtimeStatistics=runtime_statistics)
+        result["state"] = {"Status": "RuntimeError", "RuntimeError": "Algorithm failed to load"}
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57", result)
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        screen = app.screen
+        assert screen.query_one("#summary").border_title == "2026-10-08_16-00-57 (local): RuntimeError"
+        assert screen._poll_timer is None
+        shown = "\n".join(_screen_lines(app))
+        assert "Algorithm failed to load" in shown
+        assert "Waiting for results..." not in shown
+
+    _run_app(test)
+
+
+def test_cloud_results_show_the_runtime_error_without_runtime_statistics() -> None:
+    async def test(app: LeanApp, pilot) -> None:
+        project = UIProject("Cloud Project", cloud_id=123)
+        backtest = dict(create_cloud_backtest(status="Runtime Error.", completed=True),
+                        error="Algorithm failed to load", runtimeStatistics=None, statistics=[])
+        post = mock_cloud_api(backtest)
+        post.side_effect = _only_backtest(post.side_effect)
+
+        app.push_screen(BacktestScreen(project, logged_in=True))
+        await _settle(app, pilot)
+
+        screen = app.screen
+        assert screen.query_one("#summary").border_title == "Logical Red Monkey (cloud): Runtime Error"
+        assert screen._poll_timer is None
+        shown = "\n".join(_screen_lines(app))
+        assert "Algorithm failed to load" in shown
+        assert "Waiting for results..." not in shown
+
+    _run_app(test, logged_in=True)
+
+
+def test_pending_results_without_statistics_keep_showing_waiting_message() -> None:
+    async def test(app: LeanApp, pilot) -> None:
+        running = dict(create_result(status="Running"), runtimeStatistics={})
+        create_local_backtest(Path.cwd() / "CSharp Project", "2026-10-08_16-00-57", running)
+
+        await pilot.press("v")
+        await _settle(app, pilot)
+
+        screen = app.screen
+        assert screen._poll_timer is not None
+        assert "Waiting for results..." in "\n".join(_screen_lines(app))
+
+    _run_app(test)
+
+
 def test_results_summary_scrolls_to_the_statistics_that_do_not_fit() -> None:
     statistics = dict(KPI_STATISTICS, **{f"Position {i:02d}": str(i) for i in range(1, 51)})
 
